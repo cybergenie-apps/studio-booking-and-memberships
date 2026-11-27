@@ -16,7 +16,7 @@ const uniqueEmail = (prefix:string) => prefix+"-"+randomUUID().slice(0,8)+"@exam
 
 const testWithGuest = test.extend<{guest:Page}>({
   guest: async ({browser,baseURL},runWithGuest) => {
-    const page = await browser.newPage({baseURL});
+    const page = await browser.newPage({baseURL,viewport:{width:1360,height:940}});
     try { await runWithGuest(page); }
     finally { await page.close(); }
   },
@@ -257,11 +257,13 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await guest.getByRole("button",{name:"Choose this plan",exact:true}).click();
     await expect(guest).toHaveURL(/\/portal\//);
     await pay(guest,/^Buy membership or pack/);
+    await guest.screenshot({path:"artifacts/active-membership.png",animations:"disabled",fullPage:true});
     await guest.getByRole("link",{name:"Book with this pass",exact:true}).click();
     await guest.getByRole("radio",{name:/Evening Flow/}).check();
     await contact(guest,"Avery Member",email);
     await guest.getByRole("button",{name:"Request a spot",exact:true}).click();
     await expect(guest.getByText(/on the waitlist/)).toBeVisible();
+    await guest.screenshot({path:"artifacts/class-waitlist.png",animations:"disabled",fullPage:true});
     await signIn(page);
     await chooseRow(page,"enrollment","Existing Evening Flow enrollment");
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("cancelled");
@@ -274,6 +276,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await save(page,"Save changes");
     await page.goto("/workspace?record="+reserved.data.pass);
     await expect(dialog(page).getByText(/1 class credits used.*4 remaining/)).toBeVisible();
+    await page.screenshot({path:"artifacts/membership-credits.png",animations:"disabled",fullPage:true});
     return;
   }
   throw new Error("Unknown application workflow");
