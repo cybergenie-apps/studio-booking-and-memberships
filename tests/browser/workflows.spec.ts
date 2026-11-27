@@ -4,6 +4,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { definition } from "../../lib/definition";
 import type { AppRecord } from "../../lib/model";
 import { localInput } from "../../lib/validation";
+import { weeklySlots } from "../../lib/weekly-sessions";
 
 test.describe.configure({mode:"serial"});
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
@@ -280,6 +281,33 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     return;
   }
   throw new Error("Unknown application workflow");
+});
+
+test("weekly studio series reports a room conflict and skips duplicates",async ({page}) => {
+  await signIn(page);
+  const workspace = async () => (await (await page.request.get("/api/workspace")).json() as {records:AppRecord[]}).records;
+  const source = (await workspace()).find((record) => record.id === fixture.ids.offer)!;
+  const [openSlot, busySlot] = weeklySlots(source.starts_at!,source.ends_at!,zone,2);
+  const blocked = await page.request.post("/api/record",{data:{kind:"session",title:"Studio training",status:"open",
+    data:{location:fixture.ids.site,room:fixture.ids.room,starts_at:busySlot.startsAt,ends_at:busySlot.endsAt,capacity:8}}});
+  expect(blocked.ok(),await blocked.text()).toBeTruthy();
+
+  await chooseRow(page,"session","Evening Flow");
+  const editor = dialog(page);
+  await editor.getByRole("button",{name:"Repeat weekly",exact:true}).click();
+  await editor.getByLabel("Number of weekly copies").fill("2");
+  await editor.getByRole("button",{name:"Create weekly copies"}).click();
+  await expect(editor.getByText(/· Created$/)).toBeVisible();
+  await expect(editor.getByText(/· Scheduling conflict$/)).toBeVisible();
+  await page.screenshot({path:"artifacts/weekly-session-series.png",animations:"disabled",fullPage:true});
+
+  await editor.getByRole("button",{name:"Create weekly copies"}).click();
+  await expect(editor.getByText(/· Already scheduled$/)).toBeVisible();
+  const copies = (await workspace()).filter((row) => row.kind === "session" && row.title === source.title && row.id !== source.id);
+  expect(copies).toHaveLength(1);
+  expect(Date.parse(copies[0].starts_at!)).toBe(Date.parse(openSlot.startsAt));
+  expect(copies[0].data.instructor).toBe(source.data.instructor);
+  expect(copies[0].data.public).toBe(true);
 });
 
 test("signed webhook boundary and local outbox reject unauthorized calls",async ({page}) => {

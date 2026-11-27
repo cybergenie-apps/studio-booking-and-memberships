@@ -1,3 +1,4 @@
+import { createSessionSeries } from "@/lib/session-series";
 import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
@@ -152,6 +153,10 @@ async function handlePost(request:Request, path:string[]) {
   }
   const profile = await actor();
   switch (action) {
+    case "sessions/repeat": {
+      const body = parse(z.object({id:uuid,version:z.number().int().positive(),count:z.number().int().min(1).max(12)}),input);
+      return appResponse(await createSessionSeries(profile,body.id,body.version,body.count));
+    }
     case "record": {
       const body = parse(draftSchema,input);
       const previous = body.id ? await recordById(admin(),body.id) : undefined;

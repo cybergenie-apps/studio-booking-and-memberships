@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { RepeatSession } from "./repeat-session";
 import type { AppRecord, Charge, Conversion, Entity, EventRow, FileRow, MessageRow, PaymentPurpose, PortalView, Profile, RecordDraft } from "@/lib/model";
 import { allowedStates, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
 import { allowedPayments } from "@/lib/payment-rules";
@@ -40,6 +41,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const [priceItem,setPriceItem] = useState("");
   const [billingAction,setBillingAction] = useState<"pause"|"resume"|"cancel"|null>(null);
   const [refundAmount,setRefundAmount] = useState("");
+  const [openedAt] = useState(() => Date.now());
   const operator = isOperator(profile);
   const editable = operator || profile.role === "vendor" && record?.kind === "ticket";
   const refZone = records.find(({id}) => id === data.location)?.data.timezone ?? record?.data.timezone;
@@ -139,7 +141,12 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     : entity.states;
   const related = id ? records.filter((row)=>row.parent_id===id || row.data.asset===id || row.data.plan===id ||
     row.data.preventive===id || record?.kind==="customer"&&row.customer_id===id).slice(0,25) : [];
-  const tabs = ["details",...(id ? ["activity"] : []),...(id && operator && entity.section==="operations" ? ["customer"] : [])];
+  const storedZone = stringValue(records.find((row) => row.id === record?.location_id)?.data.timezone)
+    || stringValue(record?.data.timezone) || zone;
+  const canRepeat = operator && record?.kind === "session" && record.status === "open" &&
+    Date.parse(record.starts_at ?? "") > openedAt && !!record.ends_at;
+  const tabs = ["details", ...(id ? ["activity"] : []),
+    ...(id && operator && entity.section==="operations" ? ["customer"] : []), ...(canRepeat ? ["repeat_weekly"] : [])];
 
   return <dialog className="record-dialog" ref={dialog} aria-labelledby="record-heading" onCancel={(event)=>{event.preventDefault();onClose();}}>
     <div className="drawer-header">
@@ -154,6 +161,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     <div className="drawer-content">
       {error ? <Failure>{error}</Failure>:null}
       {notice ? <p className="notice" role="status">{notice}</p>:null}
+      {tab==="repeat_weekly" && canRepeat ? <RepeatSession record={record} zone={storedZone} reload={reload}/> : null}
       {tab==="details" ? <>
         {editable ? <form id="record-form" onSubmit={save}>
           <div className="form-grid">

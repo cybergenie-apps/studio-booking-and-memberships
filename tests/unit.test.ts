@@ -1,3 +1,4 @@
+import { weeklySlots } from "../lib/weekly-sessions";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { definition } from "../lib/definition";
@@ -63,4 +64,13 @@ test("phone numbers normalize country codes for transactional consent", () => {
   assert.equal(e164("(415) 555-0101"),"+14155550101");
   assert.equal(e164("+44 20 7946 0018"),"+442079460018");
   assert.equal(e164("not a phone"),"");
+});
+
+test("weekly copies keep local time through daylight-saving changes", () => {
+  const zone = "America/Los_Angeles";
+  const [shifted] = weeklySlots("2026-03-01T17:00:00Z","2026-03-01T18:00:00Z",zone,1);
+  assert.equal(shifted.startsAt,"2026-03-08T16:00:00.000Z");
+  assert.equal(shifted.endsAt,"2026-03-08T17:00:00.000Z");
+  const [skipped] = weeklySlots("2026-03-01T10:30:00Z","2026-03-01T11:30:00Z",zone,1);
+  assert.match(skipped.issue ?? "",/clock change/);
 });

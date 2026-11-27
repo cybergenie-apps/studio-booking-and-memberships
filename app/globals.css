@@ -262,6 +262,9 @@ tbody tr:hover { background:#f8faf8; }
 .drawer-tabs { padding:8px 16px;border-bottom:1px solid var(--line); }
 .drawer-content { overflow:auto; padding:16px; min-height:0; }
 .drawer-footer { border-block:1px solid var(--line) 0; justify-content:flex-end; }
+.series-preview { padding:0; list-style:none; margin:.8rem 0; }
+.series-preview li { padding:.55rem 0; border-bottom:1px solid var(--line); }
+.series-preview small { display:block; margin-top:.15rem; }
 .drawer-content h3 { margin:0 0 6px; }
 .timeline,.payment-list { list-style:none; padding:0; margin:7px 0; }
 .timeline li { display:flex;gap:7px; border-bottom:1px solid var(--line); padding:7px 0; }

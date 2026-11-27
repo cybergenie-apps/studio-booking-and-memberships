@@ -9,6 +9,12 @@ Self-hostable classes, memberships, and front-desk tools for independent studios
 - Allow guests to join a full class's waitlist, then fill an open seat and allocate membership credit. Use customer links and reminders for bookings and passes.
 - Record front-desk sales through hosted checkout, including line items and tax adjustments. Review attendance and payment totals and export records.
 
+## Repeat a weekly class or appointment
+
+Open a future, open record in **Classes and appointments**, then choose **Repeat weekly**. Preview 1 to 12 weekly copies beginning the week after the source session, then choose **Create weekly copies**. Copies keep the source time in the studio’s time zone, along with its room, instructor, price, capacity, and public visibility. Enrollments stay with their original session.
+
+Results show which sessions were created, which were already scheduled from that source, and any room or instructor conflicts. A time skipped by a daylight-saving change is flagged in the preview. After resolving a conflict, run the same series again to fill the missing date. Each created session can be edited separately.
+
 ## Workflow screenshots
 
 These screenshots show the app in the seeded demo with fictional records.
@@ -55,8 +61,10 @@ When staff check a member in, the membership record reflects the credit used.
 
 The browser test buys a test membership, joins a full class’s waitlist, frees the occupied spot, moves the member into it, checks them in, and verifies remaining credits. The database suite verifies row access and concurrent booking and reconciliation behavior. Automated tests use local Auth and database services with synthetic records, a simulated Stripe Checkout, and a local delivery queue.
 
+The browser test creates a weekly copy, skips a room conflict, and verifies that retrying creates no duplicates. Unit tests cover daylight-saving time.
+
 ## Workflow references
 
-[Mindbody fitness](https://www.mindbodyonline.com/business/fitness) · [WellnessLiving plans](https://www.wellnessliving.com/pricing/) · [WellnessLiving membership settings](https://help.wellnessliving.com/en/articles/9558933-membership-settings)
+[Mindbody fitness](https://www.mindbodyonline.com/business/fitness) · [WellnessLiving plans](https://www.wellnessliving.com/pricing/) · [WellnessLiving membership settings](https://help.wellnessliving.com/en/articles/9558933-membership-settings) · [WellnessLiving class scheduling](https://help.wellnessliving.com/en/articles/10517864-schedule-a-class) · [Openfront Gym scheduling](https://docs.openship.org/docs/openfront/gym)
 
 The shared scope covers day-to-day first-party workflows. Vendor-operated marketplaces, live OTA and accounting sync, native mobile apps, payroll, and general-purpose website builders are separate products or integrations.
