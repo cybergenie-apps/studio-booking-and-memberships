@@ -49,6 +49,12 @@ When staff check a member in, the membership record reflects the credit used.
 
 ![Staff membership record showing one credit used and four remaining](screenshots/membership-credits.png)
 
+### Build the next weeks of a class
+
+Studio staff can see which dates were created and which ones need a schedule change.
+
+![Weekly session results showing a published copy and a room scheduling conflict](screenshots/weekly-session-series.png)
+
 ## Shared features
 
 - Private staff workspace, date and location controls, scoped access, responsive forms, and a printable view where an operational document is useful.
