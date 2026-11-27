@@ -2,7 +2,7 @@
 
 Self-hostable classes, memberships, and front-desk tools for independent studios. Source-available under [Elastic License 2.0](LICENSE).
 
-[Setup](docs/DEPLOY.md) · [Features](docs/FEATURES.md) · [Contribute](CONTRIBUTING.md)
+[Setup](docs/DEPLOY.md) · [Features](docs/FEATURES.md) · [Screenshots](docs/FEATURES.md#workflow-screenshots) · [Contribute](CONTRIBUTING.md)
 
 Copy into Codex, Claude Cowork, or another agent:
 

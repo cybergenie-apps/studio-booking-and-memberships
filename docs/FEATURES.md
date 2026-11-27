@@ -9,6 +9,40 @@ Self-hostable classes, memberships, and front-desk tools for independent studios
 - Allow guests to join a full class's waitlist, then fill an open seat and allocate membership credit. Use customer links and reminders for bookings and passes.
 - Record front-desk sales through hosted checkout, including line items and tax adjustments. Review attendance and payment totals and export records.
 
+## Workflow screenshots
+
+These screenshots show the app in the seeded demo with fictional records.
+
+### Studio overview
+
+Front-desk staff can see upcoming classes, waitlists, and member activity.
+
+![Studio dashboard with classes on sale, waitlist counts, active passes, and check-ins](screenshots/desktop-workspace.png)
+
+### Book a class or appointment
+
+Clients choose a class or appointment and can opt into the waitlist.
+
+![Mobile studio booking form with class times, prices, and a waitlist option](screenshots/mobile-request.png)
+
+### Activate a membership
+
+After checkout, the member can use the pass to book from their portal.
+
+![Active studio membership in the customer portal with a link to book using the pass](screenshots/active-membership.png)
+
+### Join the waitlist
+
+If the class is full, the member can join the waitlist and see their status.
+
+![Customer portal confirming a waitlist spot for a full studio class](screenshots/class-waitlist.png)
+
+### Track remaining class credits
+
+When staff check a member in, the membership record reflects the credit used.
+
+![Staff membership record showing one credit used and four remaining](screenshots/membership-credits.png)
+
 ## Shared features
 
 - Private staff workspace, date and location controls, scoped access, responsive forms, and a printable view where an operational document is useful.
