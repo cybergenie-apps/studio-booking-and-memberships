@@ -3,9 +3,13 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { RepeatSession } from "./repeat-session";
+import { StudioRoster } from "./studio-roster";
+import { StudioCashTerm } from "./studio-cash-terms";
+import { StudioMemberProfile } from "./studio-member-profile";
 import type { AppRecord, Charge, Conversion, Entity, EventRow, FileRow, MessageRow, PaymentPurpose, PortalView, Profile, RecordDraft } from "@/lib/model";
 import { allowedStates, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
 import { allowedPayments } from "@/lib/payment-rules";
+import { OfflineReceipts } from "./offline-receipts";
 import { centsInput, fieldToDraft } from "@/lib/validation";
 import {
   defaultValue, displayDate, displayDetail, Failure, FieldInput, Glyph, lineItems, messageOf, Money, requestJson, sendFile, Status,
@@ -23,6 +27,8 @@ function beginning(entity:Entity,record?:AppRecord,initial?:RecordDraft) {
   return {...Object.fromEntries(entity.fields.map((field) => [field.key,record?.data[field.key] !== undefined
     ? fieldToDraft(field,record.data[field.key]) : defaultValue(field)])),...initial?.data};
 }
+
+import { EmbedSettings } from "./embed-settings";
 
 export function RecordEditor({entity,record,initial,records,people,profile,zone,mode,onClose,onSave,onConvert,onOpen,reload}:Props) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -145,7 +151,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     || stringValue(record?.data.timezone) || zone;
   const canRepeat = operator && record?.kind === "session" && record.status === "open" &&
     Date.parse(record.starts_at ?? "") > openedAt && !!record.ends_at;
-  const tabs = ["details", ...(id ? ["activity"] : []),
+  const tabs = ["details", ...(id ? ["activity"] : []), ...(id && operator && record?.kind==="customer" ? ["member_history"] : []),
     ...(id && operator && entity.section==="operations" ? ["customer"] : []), ...(canRepeat ? ["repeat_weekly"] : [])];
 
   return <dialog className="record-dialog" ref={dialog} aria-labelledby="record-heading" onCancel={(event)=>{event.preventDefault();onClose();}}>
@@ -162,6 +168,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
       {error ? <Failure>{error}</Failure>:null}
       {notice ? <p className="notice" role="status">{notice}</p>:null}
       {tab==="repeat_weekly" && canRepeat ? <RepeatSession record={record} zone={storedZone} reload={reload}/> : null}
+      {tab==="member_history" && id ? <StudioMemberProfile id={id} records={records} zone={zone} onOpen={onOpen}/> : null}
       {tab==="details" ? <>
         {editable ? <form id="record-form" onSubmit={save}>
           <div className="form-grid">
@@ -192,13 +199,25 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
         {record?.kind==="pass" && detail?.creditsUsed!==undefined ?
           <p className="notice">{detail.creditsUsed} class credits used{record.data.unlimited ? " · Unlimited pass" :
             " · "+Math.max(0,numberValue(record.data.credits)-detail.creditsUsed)+" remaining"}.</p>:null}
+        {record?.kind==="location" && operator ? <EmbedSettings location={record}/> : null}
         {record && entity.document && operator ? <Link className="button subtle" href={"/workspace/print?id="+id} target="_blank">
           <Glyph name="document" size={16}/> Open {entity.document.toLowerCase()}</Link>:null}
         {record && operator && entity.conversion?.some((item)=>item.when.includes(record.status)) ?
           <div className="actions panel-gap">{entity.conversion.filter((item)=>item.when.includes(record.status))
             .map((item)=><button className="button subtle" type="button" key={item.label} onClick={()=>onConvert(record,item)}>
               {item.label}<Glyph name="right" size={16}/></button>)}</div>:null}
-        {related.length > 0 ? <section className="panel-gap"><h3>Linked work</h3><div className="feed-list linked">
+        {record?.kind==="session" && (operator || profile.role==="instructor")?
+          <StudioRoster session={record} records={records}
+            previewChange={record.status!=="cancelled"&&status==="cancelled"?"cancellation":
+              ["starts_at","ends_at"].some(key=>data[key]!==beginning(entity,record)[key])?"time change":""}
+            onOpen={onOpen} reload={reload} zone={timeZone}/>:null}
+        {profile.role==="instructor" && record?.kind==="enrollment" && record.status==="reserved" ?
+          <button className="button primary" type="button" disabled={busy} onClick={async()=>{
+            const updated=await run(()=>requestJson<AppRecord>("record",{id:record.id,version:record.version,kind:record.kind,title:record.title,
+              status:"checked_in",data:{}}));
+            if(updated)await onSave(updated);
+          }}>Check in attendee</button>:null}
+        {related.length > 0 && record?.kind!=="session" ? <section className="panel-gap"><h3>Linked work</h3><div className="feed-list linked">
           {related.map((row)=><button className="feed-item" key={row.id} onClick={()=>onOpen(row)}>
             <span><strong>{row.title}</strong><small>{labelFor(row.kind)}</small></span><Status value={row.status}/></button>)}
         </div></section>:null}
@@ -223,11 +242,19 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
         </section>:null}
       </>:null}
       {tab==="customer" && record && operator ? <>
+        {record.kind==="pass" && ["month","year"].includes(String(record.data.period)) && ["owner","manager"].includes(profile.role) &&
+          (record.status==="pending" || record.data.manual_period===true && ["active","ended"].includes(record.status)) ?
+          <StudioCashTerm record={record} reload={reload} onOpen={onOpen}/>:null}
         <section><h3>Customer link</h3><p>Share a link to this item, its status, and any available approvals or payments.</p>
           <div className="actions"><button className="button primary" disabled={busy} onClick={makeShare}><Glyph name="right" size={16}/> Create customer link</button>
             {share ? <Link className="button subtle" href={share} target="_blank">Open customer link</Link>:null}</div>
           {share ? <input aria-label="Customer link" className="share-url" readOnly value={share}/>:null}
         </section>
+        {["owner","manager"].includes(profile.role) && ["invoice","sale","pass","reservation"].includes(record.kind) &&
+          ((record.kind !== "pass" || record.data.period === "once") || detail?.payments.some(payment => payment.tender && payment.tender !== "stripe"))
+          ? <OfflineReceipts record={record} payments={detail?.payments ?? []} zone={timeZone}
+              canCollect={allowedPayments(entity,record).length > 0 && (record.kind !== "pass" || record.data.period === "once")}
+              onSaved={async updated => { await updateDetails(); await onSave(updated); }}/> : null}
         {entity.payments?.length ? <section className="pad-divider">
           <h3>Payments</h3>
           <div className="totals"><div><span>Total</span><strong>{Money(record.amount_cents)}</strong></div>
@@ -241,7 +268,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
           {detail?.payments.length ? <ul className="payment-list">{detail.payments.map((item)=><li key={item.id}>
             <span>{labelFor(item.purpose)} · {Money(item.amount)}{item.refunded ? " · refunded "+Money(item.refunded):""}</span>
             <Status value={item.status}/>
-            {["owner","manager"].includes(profile.role) && ["paid","issue"].includes(item.status) && item.provider_intent && item.refunded<item.amount ?
+            {["owner","manager"].includes(profile.role) && ["paid","issue"].includes(item.status) && (item.tender ?? "stripe")==="stripe" && item.provider_intent && item.refunded<item.amount ?
               <button className="button small subtle" onClick={()=>{setRefund(item.id);setRefundAmount("");}}>Refund</button>:null}
           </li>)}</ul>:null}
           {subscribed && record.kind==="pass" && record.status!=="ended" && ["owner","manager"].includes(profile.role) ? <div className="actions">

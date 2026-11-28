@@ -327,3 +327,11 @@ tbody tr:hover { background:#f8faf8; }
   .card-body,.pad { padding:13px; }
 }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { transition:none!important; scroll-behavior:auto!important; } }
+
+.public-member-access { max-width:70rem; margin: .9rem auto 0; padding:0 1.1rem; text-align:right; }
+.preserve-text { white-space:pre-wrap; }
+
+.studio-import-form { padding:0 1rem 1rem; }
+
+.studio-timetable-filters { padding-bottom: .9rem; margin-bottom: .9rem; border-bottom: 1px solid var(--line); }
+.studio-timetable-filters .field { min-width: 0; }

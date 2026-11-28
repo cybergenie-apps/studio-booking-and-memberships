@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { studioWaiver } from "./studio-waivers";
 import { definition as appDefinition } from "./definition";
 import { admin, first, must, type AdminClient } from "./database";
 import type { AppDefinition, AppRecord, Entity, FieldValue, Profile, RecordData, RecordDraft } from "./model";
@@ -130,7 +131,12 @@ export async function prepareRecord(
   }
   if (profile) {
     if (previous) assertReader(profile,previous);
-    if (profile.role === "vendor") {
+    if (profile.role==="instructor") {
+      if (!previous || previous.kind!=="enrollment" || previous.assignee_id!==profile.id || status!=="checked_in" ||
+        Object.keys(draft.data??{}).length>0 || draft.title!==previous.title) {
+        throw new AppError("Use an assigned roster to check in an attendee.",403,"ACCESS");
+      }
+    } else if (profile.role === "vendor") {
       if (!previous || previous.kind !== "ticket" || !vendorStatuses.has(status) ||
         Object.keys(draft.data ?? {}).some((key) => !vendorFields.has(key)) || draft.title !== previous.title) {
         throw new AppError("Vendors can update scheduling and completion on assigned work orders.",403,"ACCESS");
@@ -151,6 +157,11 @@ export async function prepareRecord(
   const zone = await timezoneFor(db,entity,input,previous);
   const data = normalizeDraft(entity,input,zone,previous);
   if (entity.key === "coupon" && data.code) data.code = stringValue(data.code).trim().toUpperCase();
+  if (entity.key==="schedule_rule" && stringValue(data.blackouts).split(/\s+/).filter(Boolean)
+    .some(day => !/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)) ||
+      new Date(day+"T00:00:00Z").toISOString().slice(0,10)!==day)) {
+    throw new AppError("Enter blackout dates as YYYY-MM-DD.");
+  }
   const references = await referenceRecords(db,entity,data);
   const previousRefIds = new Set(Object.values(previous?.data ?? {}).flatMap((value) =>
     typeof value === "string" ? [value] : valueArray(value)));
@@ -177,7 +188,8 @@ export async function prepareRecord(
   }
   if (customer && entity.fields.some((field) => field.key === "customer")) data.customer = customer;
 
-  const assignee = referenceId(data.assignee);
+  const instructor=entity.key==="session"?references.get(stringValue(data.instructor)):undefined;
+  const assignee = (entity.key==="session"?instructor?.assignee_id:occurrence?.assignee_id) ?? referenceId(data.assignee);
   if (assignee) {
     const assigneeProfile = must(await db.from("app_profiles").select("id,role,active,location_id").eq("id",assignee).maybeSingle()) as Profile | null;
     if (!assigneeProfile?.active || assigneeProfile.role === "customer" ||
@@ -197,6 +209,21 @@ export async function prepareRecord(
   }
   if (previous?.status !== status && ["closed","completed","complete"].includes(status)) data.completed_at = new Date().toISOString();
 
+  if (entity.key==="enrollment" && occurrence && !previous) {
+    data.cancel_hours = numberValue(occurrence.data.cancel_hours);
+    data.keep_late_credit = occurrence.data.keep_late_credit===true;
+    const id = stringValue(occurrence.data.waiver);
+    if (id) {
+      const waiver = await recordById(db,id);
+      if (waiver.kind==="waiver" && waiver.status==="active") {
+        data.waiver_revision = waiver.id+":"+waiver.version;
+        data.waiver_text = stringValue(waiver.data.body);
+      }
+    }
+  }
+  if (previous?.kind==="enrollment" && status==="checked_in" && data.waiver_revision && !(await studioWaiver(db,previous))) {
+    throw new AppError("A signed waiver is required before check-in.",409,"WAIVER");
+  }
   const start = occurrence?.starts_at ?? (stringValue(data.starts_at) || null);
   const end = occurrence?.ends_at ?? (stringValue(data.ends_at) || null);
   if (end) validScheduledTime(start,end);
@@ -289,6 +316,7 @@ export async function saveRecord(draft: RecordDraft, profile: Profile) {
 export async function listWorkspace(profile: Profile) {
   const db = admin();
   let query = db.from("app_records").select("*").order("created_at",{ascending:false}).limit(1000);
+  if (profile.role==="instructor") query=query.in("kind",["session","enrollment"]).eq("assignee_id",profile.id);
   if (profile.role === "vendor") query = query.eq("assignee_id",profile.id);
   if (profile.role === "customer") {
     if (!profile.customer_id) return [];
@@ -298,14 +326,42 @@ export async function listWorkspace(profile: Profile) {
     query = query.or("location_id.eq." + profile.location_id + ",id.eq." + profile.location_id);
   }
   const rows = must(await query) as AppRecord[];
+  if (profile.role==="customer") {
+    const passIds=rows.filter(row=>row.kind==="pass" && !row.data.unlimited).map(row=>row.id);
+    const uses=passIds.length
+      ? must(await db.from("app_credit_uses").select("pass_id,cycle").in("pass_id",passIds)) as {pass_id:string;cycle:number}[] : [];
+    for (const row of rows) if (row.kind==="pass" && !row.data.unlimited) {
+      const consumed=uses.filter(use=>use.pass_id===row.id && use.cycle===numberValue(row.data.credit_cycle)).length;
+      row.data.remaining_credits=Math.max(0,numberValue(row.data.credits)-consumed);
+    }
+  }
+  if(isOperator(profile)||profile.role==="instructor") {
+    const enrollments=rows.filter(row=>row.kind==="enrollment");
+    const contacts=[...new Set(enrollments.flatMap(row=>row.customer_id?[row.customer_id]:[]))];
+    const [people,signatures]=await Promise.all([
+      contacts.length?db.from("app_records").select("id,title").eq("kind","customer").in("id",contacts).limit(1000).then(must):[],
+      enrollments.length?db.from("app_studio_waivers").select("enrollment_id")
+        .in("enrollment_id",enrollments.map(row=>row.id)).limit(1000).then(must):[],
+    ]);
+    const names=new Map((people??[]).map(row=>[row.id,row.title]));
+    const signed=new Set((signatures??[]).map(row=>row.enrollment_id));
+    for(const row of enrollments) {
+      row.data.attendee_name=names.get(row.customer_id??"")??null;
+      row.data.attendee_waiver=signed.has(row.id)?"signed":row.data.waiver_required?"required":null;
+    }
+  }
   return rows.map((row) => visibleRecord(profile,row));
 }
 
 export function visibleRecord(profile: Profile,row:AppRecord):AppRecord {
   if (isOperator(profile)) return row;
+  if (profile.role==="instructor") {
+    const fields=new Set(["type","level","capacity","starts_at","ends_at","session","timezone","notes","attendee_name","attendee_waiver"]);
+    return {...row,amount_cents:0,customer_id:null,data:Object.fromEntries(Object.entries(row.data).filter(([key])=>fields.has(key)))};
+  }
   const fields = profile.role === "vendor" ? new Set([
     ...entityFor(row.kind).expose ?? [],"entry_notes","availability","resolution","timezone",
-  ]) : new Set([...entityFor(row.kind).expose ?? [],"payment_status","paid_cents","timezone"]);
+  ]) : new Set([...entityFor(row.kind).expose ?? [],"payment_status","paid_cents","remaining_credits","timezone"]);
   if (row.kind === "customer") fields.add("email");
   return {...row, data:Object.fromEntries(Object.entries(row.data).filter(([key]) => fields.has(key)))};
 }

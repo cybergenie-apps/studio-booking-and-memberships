@@ -9,12 +9,17 @@ import type { AppDefinition, AppRecord, Conversion, Entity, Profile, RecordDraft
 import { closedStates, isOperator, labelFor, stringValue } from "@/lib/model";
 import { fieldToDraft } from "@/lib/validation";
 import { ApiError, displayDate, Failure, Glyph, messageOf, Money, requestJson, Status } from "./ui";
+import { BusinessReport } from "./business-report";
 import { RecordEditor } from "./record-editor";
-import { Calendar, Dashboard, Reports, Team } from "./workspace-views";
+import { Calendar, Dashboard, Team } from "./workspace-views";
 
 const app:AppDefinition = definition;
 type WorkspaceData = {profile:Profile;records:AppRecord[];team:Profile[];zone:string;mode:"live"|"demo"|"disabled"};
 type Editing = {key:string;kind:string;record?:AppRecord;initial?:RecordDraft};
+
+import { MemberHome } from "./member-home";
+
+import { StudioImport } from "./studio-import";
 
 export function Workspace() {
   const router = useRouter();
@@ -100,7 +105,7 @@ export function Workspace() {
     return !query || [row.title,row.status,records.find(({id}) => id === row.customer_id)?.title,
       records.find(({id}) => id === row.location_id)?.title].some((value) => value?.toLowerCase().includes(query));
   });
-  const screenName = entity?.plural ?? ({overview:"Overview",calendar:"Calendar",reports:"Reports",team:"Team access"}[screen] || app.title);
+  const screenName = entity?.plural ?? ({overview:"Overview",calendar:"Calendar",reports:"Reports",studioImport:"Import studio records",team:"Team access"}[screen] || app.title);
   const editorEntity = editing && app.entities.find(({key}) => key === editing.kind);
   const sections = [
     {id:"operations",label:"Operations"},
@@ -135,6 +140,8 @@ export function Workspace() {
           </div> : null;
         })}
         {operator ? <div className="nav-group extra">
+          <button type="button" className={screen==="studioImport"?"selected":""} onClick={()=>navigate("studioImport")}>
+            <Glyph name="upload"/><span>Import studio records</span></button>
           <button className={screen==="reports"?"selected":""} onClick={() => navigate("reports")}><Glyph name="activity"/><span>Reports</span></button>
           {["owner","manager"].includes(profile.role) ? <button className={screen==="team"?"selected":""}
             onClick={() => navigate("team")}><Glyph name="settings"/><span>Team access</span></button>:null}
@@ -158,10 +165,12 @@ export function Workspace() {
         {error ? <Failure>{error}</Failure> : null}
         {update ? <div className="notice subtle-note" role="status"><Glyph name="check" size={16}/>{update}
           <button className="icon plain" aria-label="Dismiss status" onClick={() => setUpdate("")}><Glyph name="close" size={14}/></button></div>:null}
-        {screen==="overview" ? <Dashboard profile={profile} records={records} zone={zone} onOpen={open} onNavigate={navigate}
-          onAdd={() => begin(app.focus[0])}/>:null}
+        {screen==="overview" ? profile.role==="customer" ? <MemberHome records={records} zone={zone}/> :
+          <Dashboard profile={profile} records={records} zone={zone} onOpen={open} onNavigate={navigate}
+            onAdd={() => begin(app.focus[0])}/>:null}
         {screen==="calendar" ? <Calendar records={records} zone={zone} onOpen={open}/>:null}
-        {screen==="reports" && operator ? <Reports records={records} zone={zone}/>:null}
+        {screen==="studioImport" && operator ? <StudioImport reload={refresh}/>:null}
+        {screen==="reports" && operator ? <BusinessReport records={records} zone={zone} onOpen={open}/>:null}
         {screen==="team" && operator ? <Team team={team} records={records} profile={profile} mode={mode} refresh={refresh}/>:null}
         {entity ? <>
           <div className="view-heading">

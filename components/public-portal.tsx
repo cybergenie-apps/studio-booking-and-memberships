@@ -110,6 +110,10 @@ export function PublicPortal({token}:{token:string}) {
           <div><span>Balance</span><strong>{Money(Math.max(0,record.amount_cents-record.paid_cents))}</strong></div>
         </div> : null}
         {record.signature ? <p className="notice">Accepted by {record.signature}.</p>:null}
+        {record.kind==="enrollment" && record.data.waiver_text ? <section className="pad-divider">
+          <h2>Class waiver</h2><p className="preserve-text">{String(record.data.waiver_text)}</p>
+          {record.data.waiver_name ? <p className="notice">Waiver signed by {String(record.data.waiver_name)}.</p>:null}
+        </section>:null}
         {record.status === "waitlisted" ? <p className="notice">You’re on the waitlist. The studio can move you into a spot when one opens.</p>:null}
       </article>
       <div className="actions portal-actions">
@@ -120,7 +124,7 @@ export function PublicPortal({token}:{token:string}) {
         {record.canMessage ? <button className="button subtle" onClick={() => {setCommand("message");setFormText("");}}>
           {record.kind === "reservation" ? "Request a change" : "Send an update"}</button> : null}
         {record.canCancel ? <button className="button subtle" onClick={() => {setCommand("cancel");setFormText("");}}>Cancel request</button> : null}
-        {record.kind === "pass" && ["active","overdue","paused"].includes(record.status) && ["month","year"].includes(String(record.data.period)) ?
+        {record.kind === "pass" && record.data.manual_period!==true && ["active","overdue","paused"].includes(record.status) && ["month","year"].includes(String(record.data.period)) ?
           <button className="button subtle" type="button" disabled={busy} onClick={openBilling}>Manage billing</button>:null}
         {record.kind === "pass" && record.status === "active" ? <Link className="button primary"
           href={"/request?mode=class&pass="+encodeURIComponent(token)}>Book with this pass</Link> : null}

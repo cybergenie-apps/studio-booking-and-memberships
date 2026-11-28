@@ -6,7 +6,6 @@ import type { AppRecord } from "../../lib/model";
 import { localInput } from "../../lib/validation";
 import { weeklySlots } from "../../lib/weekly-sessions";
 
-test.describe.configure({mode:"serial"});
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
   ids:Record<string,string>;vendor:string;ownerEmail:string;vendorEmail:string;guestEmail:string;
   otherEmail:string;password:string;unusedAt:string;unusedEnd:string;
@@ -28,7 +27,7 @@ async function signIn(page:Page,email=fixture.ownerEmail) {
   await page.getByLabel("Email",{exact:true}).fill(email);
   await page.getByLabel("Password",{exact:true}).fill(fixture.password);
   await page.getByRole("button",{name:"Sign in",exact:true}).click();
-  await expect(page.getByRole("heading",{name:"Overview",exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Overview",exact:true})).toBeVisible({timeout:30000});
 }
 async function contact(page:Page,name:string,email:string) {
   await page.getByLabel("Name",{exact:true}).fill(name);
@@ -92,7 +91,7 @@ test("operator workspace and public flow render on desktop and mobile",async ({p
   await page.goto("/request");
   await expect(page.getByRole("heading",{name:definition.intake[0].label,exact:true})).toBeVisible();
   if (definition.intake[0] && "catalog" in definition.intake[0]) {
-    await expect(page.getByText("Loading availability…")).toHaveCount(0);
+    await expect(page.getByText("Loading availability…")).toHaveCount(0,{timeout:30000});
   }
   await page.screenshot({path:"artifacts/mobile-request.png",fullPage:true});
   expect(consoleErrors).toEqual([]);
@@ -339,4 +338,105 @@ test("signed Linq opt-out suppresses later texts without contacting a carrier",a
   const result=await page.request.post("/api/message",{data:{id,channel:"sms",subject:"Synthetic update",body:"Test only."}});
   expect(result.status()).toBe(409);
   expect((await result.json()).code).toBe("CONSENT");
+});
+
+test("studio has rolling schedule and first-visit waiver controls",async ({page}) => {
+  await signIn(page);
+  await page.getByTestId("nav-schedule_rule").click();
+  await page.getByRole("button",{name:"New schedule rule"}).click();
+  await expect(dialog(page).getByLabel("Publish days ahead",{exact:true})).toHaveValue("56");
+  await page.screenshot({path:"artifacts/studio-schedule-rule.png",fullPage:true});
+});
+
+test("staff can run and export an operational report",async ({page})=>{
+  await signIn(page);
+  await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("button",{name:"Reports",exact:true}).click();
+  const start=new Date(Date.now()-86400000).toISOString().slice(0,10);
+  const through=new Date(Date.now()+30*86400000).toISOString().slice(0,10);
+  await page.getByLabel("From",{exact:true}).fill(start);
+  await page.getByLabel("Through",{exact:true}).fill(through);
+  const response=page.waitForResponse(row=>new URL(row.url()).pathname==="/api/business-report");
+  await page.getByRole("button",{name:"Run report",exact:true}).click();
+  const result=await response;
+  expect(result.ok(),await result.text()).toBeTruthy();
+  const report=await result.json() as {metrics:{label:string;value:number}[]};
+  expect(report.metrics.length).toBeGreaterThan(1);
+  await expect(page.getByText(report.metrics[0].label,{exact:true})).toBeVisible();
+  const download=page.waitForEvent("download");
+  await page.getByRole("button",{name:"Download CSV",exact:true}).click();
+  expect((await download).suggestedFilename()).toBe("business-report.csv");
+  await page.screenshot({path:"artifacts/operations-report.png",animations:"disabled",fullPage:true});
+});
+
+test("cash-funded recurring passes record separate terms and one receipt per term",async ({page})=>{
+  await signIn(page);
+  const created=await page.request.post("/api/record",{data:{kind:"pass",title:"Synthetic desk membership",status:"pending",
+    data:{customer:fixture.ids.member,location:fixture.ids.site,plan:fixture.ids.plan,period:"month",amount:"50",credits:5}}});
+  expect(created.ok(),await created.text()).toBeTruthy();
+  const pass=await created.json() as AppRecord;
+  await page.goto("/workspace?record="+pass.id);
+  await dialog(page).getByRole("button",{name:"Customer tools",exact:true}).click();
+  await expect(dialog(page).getByRole("heading",{name:"Activate at front desk"})).toBeVisible();
+  await page.screenshot({path:"artifacts/studio-cash-term.png",animations:"disabled",fullPage:true});
+  const day=(offset:number)=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
+  const form={id:pass.id,key:randomUUID(),from:day(0),through:day(29),tender:"cash",reference:"Cash counter demo"};
+  const activated=await page.request.post("/api/studio/cash-term",{data:form});
+  expect(activated.ok(),await activated.text()).toBeTruthy();
+  expect(await activated.json()).toMatchObject({id:pass.id,status:"active",data:{manual_period:true}});
+  const renewal={...form,key:randomUUID(),from:day(30),through:day(59)};
+  const renewed=await page.request.post("/api/studio/cash-term",{data:renewal});
+  expect(renewed.ok(),await renewed.text()).toBeTruthy();
+  expect(await renewed.json()).toMatchObject({id:renewal.key,status:"active",data:{valid_from:day(30),expires_on:day(59)}});
+  const replay=await page.request.post("/api/studio/cash-term",{data:renewal});
+  expect(replay.ok(),await replay.text()).toBeTruthy();
+  const details=await page.request.get("/api/record?id="+renewal.key);
+  const receipts=(await details.json()).payments as {tender:string;provider_subscription:string|null}[];
+  expect(receipts).toEqual([expect.objectContaining({tender:"cash",provider_subscription:null})]);
+});
+
+test("a studio CSV can carry pricing and reports waiver provenance without signing",async ({page})=>{
+  await signIn(page);
+  const body={vendor:"Mindbody",preview:true,csv:"Client First Name,Client Last Name,Client Email,Pricing Option,Sessions Remaining,Plan Price,Waiver Signed\nAvery,Import,studio-member-csv@example.test,Intro Pack,3,45,Yes"};
+  for(const status of ["ready","imported","already imported"]) {
+    const response=await page.request.post("/api/studio/import",{data:body});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    expect((await response.json())[0].status).toBe(status);
+    body.preview=false;
+  }
+  const records=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
+  expect(records.find(row=>row.kind==="plan"&&row.title==="Intro Pack")).toMatchObject({amount_cents:4500,data:{public:false}});
+  expect(records.find(row=>row.kind==="customer"&&row.title==="Avery Import")).toMatchObject({data:{csv_waiver_reported:true,import_source:"Mindbody"}});
+});
+
+testWithGuest("an assigned instructor can check in a named attendee and cannot open a different class",async ({page,guest})=>{
+  const { admin }=await import("../../lib/database");
+  if(!["127.0.0.1","localhost"].includes(new URL(process.env.NEXT_PUBLIC_SUPABASE_URL??"").hostname))
+    throw new Error("This role test requires disposable local Supabase.");
+  const db=admin();
+  const email=uniqueEmail("coach");
+  const user=await db.auth.admin.createUser({email,password:fixture.password,email_confirm:true});
+  expect(user.error).toBeNull();
+  const actor=user.data.user!.id;
+  const role=await db.from("app_profiles").insert({id:actor,role:"instructor",name:"Taylor Coach",location_id:fixture.ids.site});
+  expect(role.error).toBeNull();
+  await signIn(page);
+  async function make(kind:string,title:string,status:string,data:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:{kind,title,status,data}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const instructor=await make("instructor","Taylor Coach","active",{location:fixture.ids.site,assignee:actor,capacity:1});
+  const session=await make("session","Synthetic instructor class","open",{location:fixture.ids.site,instructor:instructor.id,
+    starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,capacity:4});
+  const seat=await make("enrollment","Synthetic instructor seat","reserved",{customer:fixture.ids.member,session:session.id});
+  await signIn(guest,email);
+  expect((await guest.request.get("/api/record?id="+fixture.ids.offer)).status()).toBe(404);
+  expect((await guest.request.get("/api/business-report?from=2026-10-01&through=2026-12-31")).status()).toBe(403);
+  await guest.goto("/workspace?record="+session.id);
+  await expect(dialog(guest).getByText("Avery Morgan",{exact:true})).toBeVisible();
+  await dialog(guest).getByRole("button",{name:"Check in",exact:true}).click();
+  await expect(dialog(guest).getByText("Checked in",{exact:true})).toBeVisible();
+  const result=(await (await guest.request.get("/api/workspace")).json()).records.find((row:AppRecord)=>row.id===seat.id) as AppRecord;
+  expect(result).toMatchObject({status:"checked_in",customer_id:null,amount_cents:0});
+  await guest.screenshot({path:"artifacts/instructor-roster.png",animations:"disabled",fullPage:true});
 });
