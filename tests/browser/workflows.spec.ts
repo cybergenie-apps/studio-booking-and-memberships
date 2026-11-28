@@ -440,3 +440,137 @@ testWithGuest("an assigned instructor can check in a named attendee and cannot o
   expect(result).toMatchObject({status:"checked_in",customer_id:null,amount_cents:0});
   await guest.screenshot({path:"artifacts/instructor-roster.png",animations:"disabled",fullPage:true});
 });
+
+testWithGuest("a signed waiver revision follows repeat visits across the roster and member history",async ({page,guest})=>{
+  await signIn(page);
+  const location=fixture.ids.site;
+  async function make(kind:string,title:string,status:string,data:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:{kind,title,status,data}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const waiver=await make("waiver","Studio visit policy","active",{location,body:"Wear studio socks and follow the instructor’s safety guidance."});
+  const member=await make("customer","Casey Finch","active",{location,email:uniqueEmail("casey")});
+  const time=(value:string,days:number)=>new Date(Date.parse(value)+days*86400000).toISOString();
+  const session=async (title:string,day:number)=>make("session",title,"open",{location,waiver:waiver.id,capacity:6,
+    starts_at:time(fixture.unusedAt,day),ends_at:time(fixture.unusedEnd,day)});
+  const book=async (title:string,classId:string)=>make("enrollment",title,"reserved",{session:classId,customer:member.id});
+  const first=await book("Casey’s first visit",(await session("First mobility class",1)).id);
+  const repeatClass=await session("Repeat mobility class",2);
+  const second=await book("Casey’s repeat visit",repeatClass.id);
+  const share=await page.request.post("/api/share",{data:{id:first.id}});
+  expect(share.ok(),await share.text()).toBeTruthy();
+  await guest.goto((await share.json()).url);
+  await guest.getByRole("button",{name:"Sign waiver",exact:true}).click();
+  await guest.getByLabel("Full name",{exact:true}).fill("Casey Finch");
+  await guest.getByText("I agree to the terms shown above.",{exact:true}).click();
+  await guest.getByRole("button",{name:"Submit signed waiver",exact:true}).click();
+  await expect(guest.getByText("Waiver signed by Casey Finch.",{exact:true})).toBeVisible();
+
+  const revised=await page.request.post("/api/record",{data:{id:waiver.id,kind:waiver.kind,title:waiver.title,version:waiver.version,
+    data:{body:"Review the updated studio safety policy before attending."}}});
+  expect(revised.ok(),await revised.text()).toBeTruthy();
+  const third=await book("Casey’s new revision visit",(await session("Revised policy class",3)).id);
+  const history=await page.request.get("/api/studio/member?id="+member.id);
+  expect(history.ok(),await history.text()).toBeTruthy();
+  const profile=await history.json();
+  expect(profile.waiverHistory).toEqual([expect.objectContaining({signedBy:"Casey Finch"})]);
+  expect(profile.visits.find((row:{id:string})=>row.id===second.id)?.waiver).toBe(profile.waiverHistory[0].signedAt);
+  expect(profile.visits.find((row:{id:string})=>row.id===third.id)?.waiver).toBe("outstanding");
+  const attempt=await page.request.post("/api/record",{data:{id:third.id,kind:third.kind,version:third.version,title:third.title,
+    status:"checked_in"}});
+  expect(attempt.status()).toBe(409);
+  await page.goto("/workspace?record="+repeatClass.id);
+  const roster=dialog(page).locator(".feed-item").filter({hasText:"Casey Finch"});
+  await expect(roster.getByText("Waiver signed",{exact:true})).toBeVisible();
+  const checkIn=roster.getByRole("button",{name:"Check in",exact:true});
+  await checkIn.scrollIntoViewIfNeeded();
+  await page.screenshot({path:"artifacts/repeat-waiver-roster.png",animations:"disabled",fullPage:true});
+  await checkIn.click();
+  await expect(roster.getByText("Checked in",{exact:true})).toBeVisible();
+  await page.goto("/workspace?record="+member.id);
+  await dialog(page).getByRole("button",{name:"Member history",exact:true}).click();
+  await expect(dialog(page).getByText(/Waiver signed/).first()).toBeVisible();
+  await dialog(page).getByRole("heading",{name:"Waiver history",exact:true}).scrollIntoViewIfNeeded();
+  await page.screenshot({path:"artifacts/member-waiver-history.png",animations:"disabled",fullPage:true});
+});
+
+test("an instructor-only occurrence change queues one notice and stays on that roster",async ({page})=>{
+  const {admin,must}=await import("../../lib/database");
+  const db=admin();
+  await signIn(page);
+  const location=fixture.ids.site;
+  async function make(kind:string,title:string,status:string,data:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:{kind,title,status,data}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const original=await make("instructor","Jamie Lear","active",{location,capacity:1});
+  const substitute=await make("instructor","Taylor Orton","active",{location,capacity:1});
+  const asDate=(value:string,days:number)=>new Date(Date.parse(value)+days*86400000).toISOString();
+  const slot=async (title:string,days:number)=>make("session",title,"open",{location,instructor:original.id,capacity:6,
+    starts_at:asDate(fixture.unusedAt,days),ends_at:asDate(fixture.unusedEnd,days)});
+  const first=await slot("Saturday mobility lab",4);
+  const next=await slot("Next Saturday mobility lab",11);
+  const child=await make("enrollment","Morgan mobility booking","reserved",{session:first.id,customer:fixture.ids.member});
+  const other=await make("enrollment","Following week mobility booking","reserved",{session:next.id,customer:fixture.ids.member});
+  const input={id:first.id,kind:first.kind,title:first.title,version:first.version,data:{instructor:substitute.id}};
+  const response=await page.request.post("/api/record",{data:input});
+  expect(response.ok(),await response.text()).toBeTruthy();
+  expect((await page.request.post("/api/record",{data:input})).status()).toBe(409);
+  const notifications=must(await db.from("app_messages").select("record_id,body,studio_portal_token")
+    .in("record_id",[child.id,other.id]).like("dedup_key","studio-session:%"));
+  expect(notifications).toEqual([{record_id:child.id,body:expect.stringContaining("Taylor Orton"),studio_portal_token:expect.any(String)}]);
+  const token=notifications?.[0]?.studio_portal_token as string;
+  expect((await page.request.get("/api/portal?token="+token)).ok()).toBeTruthy();
+  await page.goto("/workspace?record="+first.id);
+  await dialog(page).getByRole("button",{name:"Activity",exact:true}).click();
+  await expect(dialog(page).getByText(/1 registration notice/)).toBeVisible();
+  await page.screenshot({path:"artifacts/class-roster-notice.png",animations:"disabled",fullPage:true});
+});
+
+test("standalone vendor pricing and member files preview and import twice without duplicates",async ({page})=>{
+  await signIn(page);
+  const formats=[
+    {vendor:"Mindbody",name:"Mindbody standalone pack",email:uniqueEmail("mb-member"),price:4400,
+      columns:["Pricing Option","Price","Billing Frequency","Class Credits","Valid Days"],
+      member:["Client First Name","Client Last Name","Client Email","Pricing Option","Visits Remaining","Last Expiration Date","Waiver Signed"]},
+    {vendor:"Momence",name:"Momence standalone pack",email:uniqueEmail("mo-member"),price:5900,
+      columns:["Subscription Name","Subscription Price","Recurring Interval","Package Size","Valid Days"],
+      member:["Customer First Name","Customer Last Name","Customer Email","Subscription Name","Credits Left","End Date","Waiver Signed"]},
+    {vendor:"Walla",name:"Walla standalone pack",email:uniqueEmail("wa-member"),price:6400,
+      columns:["Plan Name","Plan Price","Billing Interval","Visits Included","Valid Days"],
+      member:["Client First Name","Client Last Name","Client Email","Plan Name","Remaining Credits","Expiration Date","Waiver Signed"]},
+  ];
+  for(const {vendor,name,email,price,columns,member} of formats) {
+    const pricing=columns.join(",")+"\n"+[name,price/100,"Monthly",9,80].join(",");
+    const balances=member.join(",")+"\n"+[vendor,"Operator",email,name,4,"2028-02-18","yes"].join(",");
+    for(const csv of [pricing,balances]) {
+      for(const [preview,status] of [[true,"ready"],[false,"imported"],[false,"already imported"]] as const) {
+        const result=await page.request.post("/api/studio/import",{data:{vendor,csv,preview}});
+        expect(result.ok(),await result.text()).toBeTruthy();
+        expect((await result.json())[0]).toMatchObject({status});
+      }
+    }
+  }
+  const rows=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
+  for(const item of formats) {
+    const plans=rows.filter(row=>row.kind==="plan"&&row.title===item.name);
+    expect(plans).toHaveLength(1);
+    expect(plans[0]).toMatchObject({amount_cents:item.price,data:{period:"month",credits:9,public:false}});
+    const members=rows.filter(row=>row.kind==="customer"&&row.data.email===item.email);
+    expect(members).toHaveLength(1);
+    expect(members[0].data.csv_waiver_reported).toBe(true);
+    expect(rows.filter(row=>row.kind==="pass"&&row.customer_id===members[0].id)).toEqual([
+      expect.objectContaining({data:expect.objectContaining({plan:plans[0].id,credits:4,period:"once"})}),
+    ]);
+  }
+  await page.getByRole("button",{name:"Import studio records",exact:true}).click();
+  await page.getByLabel("Export format").selectOption("Walla");
+  await page.getByLabel("Report type").selectOption("pricing");
+  await page.getByLabel("CSV file",{exact:true}).setInputFiles({name:"walla-price-options.csv",mimeType:"text/csv",
+    buffer:Buffer.from("Plan Name,Plan Price,Billing Interval,Visits Included\nSpring Flow,55,Monthly,6")});
+  await page.getByRole("button",{name:"Preview",exact:true}).click();
+  await expect(page.getByText(/Spring Flow.*ready/)).toBeVisible();
+  await page.screenshot({path:"artifacts/studio-pricing-import.png",animations:"disabled",fullPage:true});
+});

@@ -4,11 +4,7 @@ import { useEffect,useState } from "react";
 import type { AppRecord } from "@/lib/model";
 import { displayDate,Failure,Money,messageOf,requestJson,Status } from "./ui";
 
-type MemberProfile={
-  visits:{id:string;title:string;starts:string|null;upcoming:boolean;waiver:string|null;status:string}[];
-  passes:{id:string;title:string;status:string;remaining:number|null;expires:string|null}[];
-  payments:{record_id:string;status:string;amount:number;refunded:number;tender:string;paid_at:string|null}[]|null;
-};
+import type { MemberProfile } from "@/lib/studio-member-profile";
 
 export function StudioMemberProfile({id,records,zone,onOpen}:{
   id:string;records:AppRecord[];zone:string;onOpen:(row:AppRecord)=>void;
@@ -37,6 +33,12 @@ export function StudioMemberProfile({id,records,zone,onOpen}:{
         </button>):<p className="empty-inline">No {title.toLowerCase()}.</p>}
       </section>;
     })}
+    <section className="pad-divider"><h3>Waiver history</h3>
+      {data.waiverHistory.map(item=><div className="feed-item" key={item.revision}>
+        <strong>{item.signedBy}</strong><small>Signed {displayDate(item.signedAt,zone)} · Revision {item.revision.split(":").at(-1)}</small>
+      </div>)}
+      {!data.waiverHistory.length?<p className="empty-inline">No signatures on record.</p>:null}
+    </section>
     <section className="pad-divider"><h3>Passes and credits</h3>
       {data.passes.length?data.passes.map(pass=><div key={pass.id} className="feed-item">
         <span><strong>{pass.title}</strong><small>{pass.remaining===null?"Unlimited":pass.remaining+" credits remaining"}{

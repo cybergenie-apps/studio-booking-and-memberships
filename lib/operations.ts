@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { processRollingSchedules } from "./rolling-schedules";
-import { promoteStudioWaitlist,sendStudioSessionUpdate } from "./studio-operations";
+import { promoteStudioWaitlist } from "./studio-operations";
 import { admin, first, integrationsMode, must } from "./database";
 import type { AppRecord, Charge, EventRow, FileRow, MessageRow, Profile, RecordDraft } from "./model";
 import { canView, isOperator, stringValue } from "./model";
@@ -222,10 +222,6 @@ export async function processScheduledRecords() {
 }
 
 export async function publishUpdates(row:AppRecord,previous:AppRecord|undefined) {
-  if (row.kind==="session") {
-    try {await sendStudioSessionUpdate(row,previous);}
-    catch(error) {console.warn("Could not queue class update",{name:error instanceof Error?error.name:"unknown"});}
-  }
   const eventKinds = definition.slug === "tenant-maintenance" ? ["ticket"] : ["event","job","reservation","enrollment"];
   if (previous?.status !== row.status && row.customer_id && eventKinds.includes(row.kind)) {
     try { await queueUpdate(row,"status"); }
