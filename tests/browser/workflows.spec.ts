@@ -574,3 +574,80 @@ test("standalone vendor pricing and member files preview and import twice withou
   await expect(page.getByText(/Spring Flow.*ready/)).toBeVisible();
   await page.screenshot({path:"artifacts/studio-pricing-import.png",animations:"disabled",fullPage:true});
 });
+
+testWithGuest("studio owners can follow setup and members only see their own attendance",async ({page,guest})=>{
+  await signIn(page);
+  await page.getByRole("button",{name:"Studio setup",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Studio setup",exact:true})).toBeVisible();
+  await expect(page.getByText("3 of 3 steps ready.")).toBeVisible();
+  await page.screenshot({path:"artifacts/studio-setup.png",animations:"disabled",fullPage:true});
+  await page.getByRole("button",{name:"Open studio settings"}).click();
+  await expect(page.getByRole("heading",{name:"Studios",exact:true})).toBeVisible();
+
+  const {admin,must}=await import("../../lib/database");
+  if(!["127.0.0.1","localhost"].includes(new URL(process.env.NEXT_PUBLIC_SUPABASE_URL??"").hostname))
+    throw new Error("The attendance fixture requires disposable local data.");
+  const db=admin();
+  const member=randomUUID(), email=uniqueEmail("attendance");
+  must(await db.from("app_records").insert({id:member,kind:"customer",title:"Robin Studio Member",status:"active"}));
+  const account=await db.auth.admin.createUser({email,password:fixture.password,email_confirm:true});
+  if(account.error||!account.data.user)throw new Error("The synthetic member could not be created.");
+  must(await db.from("app_profiles").insert({id:account.data.user.id,role:"customer",active:true,
+    name:"Robin Studio Member",customer_id:member}));
+  const today=new Intl.DateTimeFormat("sv-SE",{timeZone:zone,dateStyle:"short"}).format(new Date());
+  const onDay=(offset:number)=>new Date(Date.parse(today+"T20:00Z")-offset*86400000).toISOString();
+  for(const [offset,status,customer] of [[7,"checked_in",member],[14,"completed",member],[21,"cancelled",member],
+    [7,"checked_in",fixture.ids.other]] as const) {
+    must(await db.from("app_records").insert({kind:"enrollment",title:customer===member?"Attendance fixture":"Private other member",
+      status,customer_id:customer,location_id:fixture.ids.site,starts_at:onDay(offset)}));
+  }
+  await signIn(guest,email);
+  await expect(guest.getByRole("button",{name:"Studio setup",exact:true})).toHaveCount(0);
+  await expect(guest.getByText("Private other member",{exact:true})).toHaveCount(0);
+  const progress=guest.getByRole("region",{name:"Attendance progress"});
+  await expect(progress.locator("dd").nth(0)).toHaveText("2");
+  await expect(progress.locator("dd").nth(1)).toHaveText("2 weeks");
+  await expect(progress.locator("dd").nth(2)).toHaveText("2 weeks");
+  await progress.getByText("Visits by week",{exact:true}).click();
+  await progress.scrollIntoViewIfNeeded();
+  await guest.screenshot({path:"artifacts/attendance-progress.png",animations:"disabled",fullPage:true});
+});
+
+test("staff filter historical reports and cohorts by session type",async ({page})=>{
+  await signIn(page);
+  const {admin,must}=await import("../../lib/database");
+  if(!["127.0.0.1","localhost"].includes(new URL(process.env.NEXT_PUBLIC_SUPABASE_URL??"").hostname))
+    throw new Error("The workshop report fixture requires disposable local data.");
+  const db=admin();
+  const workshop=randomUUID(), session=randomUUID(), location=fixture.ids.site;
+  const date="2020-02-04", time=date+"T19:00:00Z";
+  must(await db.from("app_records").insert([
+    {id:workshop,kind:"session",title:"Archived in report history · Alignment workshop",status:"completed",location_id:location,
+      starts_at:time,data:{type:"Workshop",capacity:8}},
+    {id:session,kind:"session",title:"Ordinary flexibility class",status:"completed",location_id:location,
+      starts_at:time,data:{type:"Class",capacity:5}},
+  ]));
+  must(await db.from("app_records").insert([
+    {kind:"enrollment",title:"Recorded workshop attendance",status:"checked_in",location_id:location,parent_id:workshop,
+      customer_id:fixture.ids.member,starts_at:time,data:{}},
+    {kind:"enrollment",title:"Other class attendance",status:"checked_in",location_id:location,parent_id:session,
+      customer_id:fixture.ids.other,starts_at:time,data:{}},
+  ]));
+  const response=await page.request.get("/api/business-report?from="+date+"&through="+date+"&sessionType=Workshop");
+  expect(response.ok(),await response.text()).toBeTruthy();
+  const report=await response.json();
+  expect(report.metrics).toEqual(expect.arrayContaining([{label:"Check-ins",value:1},{label:"Seats offered",value:8},
+    {label:"First visits in period",value:1}]));
+  expect(report.rows.map((row:{title:string})=>row.title)).toEqual(expect.arrayContaining([
+    "Archived in report history · Alignment workshop","Recorded workshop attendance",
+  ]));
+  expect(report.rows).toHaveLength(2);
+  await page.getByRole("button",{name:"Reports",exact:true}).click();
+  await page.getByLabel("From",{exact:true}).fill(date);
+  await page.getByLabel("Through",{exact:true}).fill(date);
+  await page.getByRole("combobox",{name:"Session type"}).selectOption("Workshop");
+  await page.getByRole("button",{name:"Run report",exact:true}).click();
+  await expect(page.getByText("Recorded workshop attendance",{exact:true})).toBeVisible();
+  await expect(page.getByText("Other class attendance",{exact:true})).toHaveCount(0);
+  await page.screenshot({path:"artifacts/workshop-history.png",animations:"disabled",fullPage:true});
+});

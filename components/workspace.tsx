@@ -20,6 +20,7 @@ type Editing = {key:string;kind:string;record?:AppRecord;initial?:RecordDraft};
 import { MemberHome } from "./member-home";
 
 import { StudioImport } from "./studio-import";
+import { StudioSetup } from "./studio-setup";
 
 export function Workspace() {
   const router = useRouter();
@@ -93,6 +94,7 @@ export function Workspace() {
 
   const {profile,records,team,zone,mode} = data;
   const operator = isOperator(profile);
+  const owner=profile.role==="owner";
   const entity = app.entities.find((entry) => entry.key === screen);
   const current = entity ? records.filter((item) => item.kind === entity.key) : [];
   const totals = new Map(app.entities.map(({key}) => [
@@ -105,7 +107,8 @@ export function Workspace() {
     return !query || [row.title,row.status,records.find(({id}) => id === row.customer_id)?.title,
       records.find(({id}) => id === row.location_id)?.title].some((value) => value?.toLowerCase().includes(query));
   });
-  const screenName = entity?.plural ?? ({overview:"Overview",calendar:"Calendar",reports:"Reports",studioImport:"Import studio records",team:"Team access"}[screen] || app.title);
+  const screenName = entity?.plural ?? ({overview:"Overview",calendar:"Calendar",reports:"Reports",setup:"Studio setup",
+    studioImport:"Import studio records",team:"Team access"}[screen] || app.title);
   const editorEntity = editing && app.entities.find(({key}) => key === editing.kind);
   const sections = [
     {id:"operations",label:"Operations"},
@@ -126,6 +129,8 @@ export function Workspace() {
             onClick={() => navigate("overview")}><Glyph name="overview"/><span>Overview</span></button>
           <button className={screen==="calendar"?"selected":""} aria-current={screen==="calendar"?"page":undefined}
             onClick={() => navigate("calendar")}><Glyph name="calendar"/><span>Calendar</span></button>
+          {owner?<button type="button" className={screen==="setup"?"selected":""} aria-current={screen==="setup"?"page":undefined}
+            onClick={()=>navigate("setup")}><Glyph name="check"/><span>Studio setup</span></button>:null}
         </div>
         {sections.map((group) => {
           const items = app.entities.filter((item) => item.section === group.id && (operator || records.some((row) => row.kind === item.key)));
@@ -169,6 +174,7 @@ export function Workspace() {
           <Dashboard profile={profile} records={records} zone={zone} onOpen={open} onNavigate={navigate}
             onAdd={() => begin(app.focus[0])}/>:null}
         {screen==="calendar" ? <Calendar records={records} zone={zone} onOpen={open}/>:null}
+        {screen==="setup"&&owner?<StudioSetup records={records} onNavigate={navigate}/>:null}
         {screen==="studioImport" && operator ? <StudioImport reload={refresh}/>:null}
         {screen==="reports" && operator ? <BusinessReport records={records} zone={zone} onOpen={open}/>:null}
         {screen==="team" && operator ? <Team team={team} records={records} profile={profile} mode={mode} refresh={refresh}/>:null}

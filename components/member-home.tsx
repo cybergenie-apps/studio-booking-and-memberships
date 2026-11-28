@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { AppRecord } from "@/lib/model";
 import { stringValue } from "@/lib/model";
 import { displayDate,Failure,Glyph,messageOf,requestJson,Status } from "./ui";
+import { AttendanceProgress } from "./attendance-progress";
 
 export function MemberHome({records,zone}:{records:AppRecord[];zone:string}) {
   const [clock] = useState(Date.now);
@@ -42,5 +43,6 @@ export function MemberHome({records,zone}:{records:AppRecord[];zone:string}) {
         <Status value={row.status}/>
       </button>)}</div>:<p className="empty-inline">{group.empty}</p>}
     </section>)}</div>
+    <AttendanceProgress visits={sessions.map(row=>({starts:row.starts_at,status:row.status}))} zone={zone}/>
   </>;
 }

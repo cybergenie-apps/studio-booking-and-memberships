@@ -834,7 +834,8 @@ $$;
 revoke all on function public.app_studio_cash_membership(uuid,uuid,uuid,date,date,text,text) from public,anon,authenticated;
 grant execute on function public.app_studio_cash_membership(uuid,uuid,uuid,date,date,text,text) to service_role;
 
-create function public.app_studio_attendance_cohorts(p_from timestamptz,p_through timestamptz,p_location uuid,p_detail text)
+create function public.app_studio_attendance_cohorts(p_from timestamptz,p_through timestamptz,p_location uuid,p_detail text,
+  p_session_type text default '')
 returns table(previous_members integer,returning_members integer,first_visits integer)
 language sql stable set search_path=public,pg_catalog as $$
   with visits as (
@@ -844,6 +845,7 @@ language sql stable set search_path=public,pg_catalog as $$
     left join public.app_records i on i.id=(s.data->>'instructor')::uuid and i.kind='instructor'
     where e.kind='enrollment' and e.status in ('completed','checked_in') and e.customer_id is not null
       and e.starts_at<p_through and (p_location is null or s.location_id=p_location)
+      and (p_session_type='' or coalesce(nullif(s.data->>'type',''),'Class')=p_session_type)
       and (coalesce(p_detail,'')='' or strpos(lower(coalesce(i.title,'')||' '||coalesce(s.data->>'style','')),lower(p_detail))>0)
   ), members as (
     select customer_id,min(starts_at) as first_visit,
@@ -855,8 +857,8 @@ language sql stable set search_path=public,pg_catalog as $$
     count(*) filter(where first_visit>=p_from and current)::integer
   from members
 $$;
-revoke all on function public.app_studio_attendance_cohorts(timestamptz,timestamptz,uuid,text) from public,anon,authenticated;
-grant execute on function public.app_studio_attendance_cohorts(timestamptz,timestamptz,uuid,text) to service_role;
+revoke all on function public.app_studio_attendance_cohorts(timestamptz,timestamptz,uuid,text,text) from public,anon,authenticated;
+grant execute on function public.app_studio_attendance_cohorts(timestamptz,timestamptz,uuid,text,text) to service_role;
 
 create function public.app_studio_waivers_for_enrollments(p_ids uuid[])
 returns table(enrollment_id uuid,signed_enrollment_id uuid,revision text,signed_name text,signed_at timestamptz)
