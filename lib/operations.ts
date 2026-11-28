@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { processRollingSchedules } from "./rolling-schedules";
+import { promoteStudioWaitlist,sendStudioSessionUpdate } from "./studio-operations";
 import { admin, first, integrationsMode, must } from "./database";
 import type { AppRecord, Charge, EventRow, FileRow, MessageRow, Profile, RecordDraft } from "./model";
 import { canView, isOperator, stringValue } from "./model";
@@ -21,9 +23,9 @@ export async function recordDetails(profile:Profile,id:string) {
     .eq("record_id",id).order("created_at",{ascending:false}).limit(30)) as FileRow[];
   if (profile.role === "customer") return {view:await portalView(db,row),files:[],events:[],messages:[],payments:[]};
   let eventQuery = db.from("app_events").select("id,actor_id,type,detail,created_at").eq("record_id",id);
-  if (profile.role === "vendor") eventQuery = eventQuery.in("type",["created","status_changed","updated"]);
+  if (profile.role === "vendor" || profile.role==="instructor") eventQuery = eventQuery.in("type",["created","status_changed","updated"]);
   const events = must(await eventQuery.order("id",{ascending:false}).limit(30)) as EventRow[];
-  if (profile.role === "vendor") return {files,events,messages:[],payments:[]};
+  if (profile.role === "vendor" || profile.role==="instructor") return {files,events,messages:[],payments:[]};
   const [messageResult,paymentResult,creditResult] = await Promise.all([
     db.from("app_messages").select("*").eq("record_id",id).order("created_at",{ascending:false}).limit(20),
     db.from("app_payments").select("*").eq("record_id",id).order("created_at",{ascending:false}).limit(20),
@@ -41,7 +43,7 @@ export async function teamDirectory(profile:Profile) {
 }
 
 export async function inviteTeam(
-  profile:Profile,input:{name:string;email:string;role:"manager"|"staff"|"vendor"|"customer";location?:string;customer?:string},
+  profile:Profile,input:{name:string;email:string;role:"manager"|"staff"|"vendor"|"customer"|"instructor";location?:string;customer?:string},
 ) {
   assertManager(profile);
   if (profile.role !== "owner" && input.role === "manager") throw new AppError("Only an owner can invite a manager.",403);
@@ -216,10 +218,14 @@ export async function processScheduledRecords() {
         body:"A balance is due on "+row.title+".",link:true,dedup:"invoice:"+row.id+":"+today});
     }
   }
-  return {expired:expired.length};
+  return {expired:expired.length,occurrences:await processRollingSchedules(),promoted:await promoteStudioWaitlist()};
 }
 
 export async function publishUpdates(row:AppRecord,previous:AppRecord|undefined) {
+  if (row.kind==="session") {
+    try {await sendStudioSessionUpdate(row,previous);}
+    catch(error) {console.warn("Could not queue class update",{name:error instanceof Error?error.name:"unknown"});}
+  }
   const eventKinds = definition.slug === "tenant-maintenance" ? ["ticket"] : ["event","job","reservation","enrollment"];
   if (previous?.status !== row.status && row.customer_id && eventKinds.includes(row.kind)) {
     try { await queueUpdate(row,"status"); }

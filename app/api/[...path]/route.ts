@@ -1,6 +1,12 @@
-import { createSessionSeries } from "@/lib/session-series";
+import { studioCashTerm } from "@/lib/studio-cash-terms";
+import { businessReport } from "@/lib/business-report";
+import { studioMemberProfile } from "@/lib/studio-member-profile";
+import { manualWeeklyCopies } from "@/lib/rolling-schedules";
 import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { importStudioMembers } from "@/lib/studio-import";
+import { memberLink } from "@/lib/member-access";
+import { offlinePayment, reverseOfflinePayment } from "@/lib/offline-payments";
 import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
 import { actor, appResponse, authClient, jsonBody, route, sameOrigin } from "@/lib/http";
 import { portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
@@ -33,6 +39,8 @@ async function handleGet(request:Request, path:string[]) {
       const [records,team] = await Promise.all([listWorkspace(profile),teamDirectory(profile)]);
       return appResponse({profile,records,team,zone:defaultZone,mode:integrationsMode()});
     }
+    case "studio/member": return appResponse(await studioMemberProfile(await actor(),parse(uuid,url.searchParams.get("id"))));
+    case "business-report": return appResponse(await businessReport(await actor(),url.searchParams));
     case "public":
       return appResponse(await publicCatalog());
     case "portal": {
@@ -153,9 +161,15 @@ async function handlePost(request:Request, path:string[]) {
   }
   const profile = await actor();
   switch (action) {
+    case "studio/cash-term": return appResponse(await studioCashTerm(profile,input));
+    case "studio/import": return appResponse(await importStudioMembers(input,profile));
+    case "member/item": {
+      const body=parse(z.object({id:uuid}),input);
+      return appResponse(await memberLink(profile,body.id));
+    }
     case "sessions/repeat": {
       const body = parse(z.object({id:uuid,version:z.number().int().positive(),count:z.number().int().min(1).max(12)}),input);
-      return appResponse(await createSessionSeries(profile,body.id,body.version,body.count));
+      return appResponse(await manualWeeklyCopies(profile,body.id,body.version,body.count));
     }
     case "record": {
       const body = parse(draftSchema,input);
@@ -176,13 +190,15 @@ async function handlePost(request:Request, path:string[]) {
     }
     case "team": {
       const body = parse(z.object({name:z.string().trim().min(1).max(120),email:z.email(),
-        role:z.enum(["manager","staff","vendor","customer"]),location:uuid.optional(),customer:uuid.optional()}),input);
+        role:z.enum(["manager","staff","vendor","customer","instructor"]),location:uuid.optional(),customer:uuid.optional()}),input);
       return appResponse(await inviteTeam(profile,body),201);
     }
     case "import": {
       const body = parse(z.object({kind:z.string(),csv:z.string().max(60000),preview:z.boolean()}),input);
       return appResponse(await importRecords(body.kind,body.csv,body.preview,profile));
     }
+    case "payments/offline": return appResponse(await offlinePayment(input,profile),201);
+    case "payments/offline/reverse": return appResponse(await reverseOfflinePayment(input,profile));
     case "payments/refund": {
       const body = parse(z.object({id:uuid,payment:uuid,amount:z.number().int().positive().optional()}),input);
       return appResponse(await refundPayment(await recordById(admin(),body.id),body.payment,body.amount,profile));

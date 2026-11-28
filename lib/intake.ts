@@ -1,3 +1,4 @@
+import { acceptStudioWaiver,studioWaiver } from "./studio-waivers";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
 import { labelFor, numberValue, stringValue } from "./model";
@@ -35,11 +36,19 @@ export async function publicCatalog() {
       .in("status",["open","active"]).order("starts_at",{ascending:true,nullsFirst:false}).limit(250);
     if (mode.futureOnly) query = query.gt("starts_at",new Date().toISOString());
     const rows = must(await query) as AppRecord[];
+    const inventory=mode.catalog==="session" && rows.length
+      ? must(await db.rpc("app_studio_availability",{p_sessions:rows.map(row=>row.id)})) as {id:string;available:number}[]:[];
+    const available=new Map(inventory.map(row=>[row.id,row.available]));
+    const relatedIds=[...new Set(rows.flatMap(row=>[row.location_id,stringValue(row.data.instructor)].filter(Boolean)))];
+    const related=mode.catalog==="session" && relatedIds.length
+      ? must(await db.from("app_records").select("id,title,kind").in("id",relatedIds).in("kind",["location","instructor"])):[];
+    const names=new Map((related??[]).map(row=>[row.id,row.title]));
     catalog[mode.key] = rows.map((row) => ({
       id:row.id,title:row.title,starts_at:row.starts_at,ends_at:row.ends_at,description:stringValue(row.data.description) || null,
-      amount_cents:row.amount_cents,detail:Object.fromEntries(
+      amount_cents:row.amount_cents,available:available.get(row.id),
+      detail:{...Object.fromEntries(
         [...mode.catalogFields ?? [],"activity","timezone"].filter((key) => row.data[key] !== undefined).map((key) => [key,row.data[key]]),
-      ),
+      ),location_name:names.get(row.location_id)||null,instructor_name:names.get(stringValue(row.data.instructor))||null},
     }));
   }
   const options: {id:string; kind:string; activity:string; title:string; amount:number}[] = [];
@@ -190,6 +199,11 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
   }
   data.timezone = row.data.timezone ?? null;
   data.payment_status = row.data.payment_status ?? null;
+  const signedWaiver = await studioWaiver(db,row);
+  if (row.kind==="enrollment" && row.data.waiver_text) {
+    data.waiver_text=row.data.waiver_text;
+    data.waiver_name=signedWaiver?.signed_name ?? null;
+  }
   return {
     id:row.id,kind:row.kind,title:row.title,status:expired ? "expired" : row.status,amount_cents:row.amount_cents,
     paid_cents:numberValue(row.data.paid_cents),hold_until:row.hold_until,starts_at:row.starts_at,ends_at:row.ends_at,data,
@@ -199,8 +213,8 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
     canCancel:!expired && !!entity.guestCancel?.includes(row.status),
     canMessage:["reservation","ticket","event","inquiry","request","enrollment"].includes(row.kind) &&
       !["cancelled","refunded","closed","completed","expired"].includes(row.status),
-    canWaive:row.kind === "reservation" && ["pending","confirmed"].includes(row.status) &&
-      !!row.data.waiver_text && !row.data.waiver_signed && !expired,
+    canWaive:row.kind==="enrollment" && ["payment_due","reserved","waitlisted"].includes(row.status) &&
+      !!row.data.waiver_text && !signedWaiver && !expired,
     payments:expired ? [] : allowedPayments(entity,row).map(({purpose,label,amount}) => ({purpose,label,amount})),
   };
 }
@@ -229,11 +243,7 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"wa
     return {message:labelFor(entity.guestAccept!.to) + "."};
   }
   if (command === "waiver" && view.canWaive && text.trim()) {
-    const prepared = await prepareRecord(db,{kind:row.kind,title:row.title,version:row.version,
-      data:{waiver_signed:true}},row);
-    prepared.row.data.waiver_name = text;
-    prepared.row.data.waiver_at = new Date().toISOString();
-    await writePrepared(db,prepared,undefined,{origin:"guest",waiver:text});
+    await acceptStudioWaiver(db,row,text);
     return {message:"Waiver recorded."};
   }
   if (command === "cancel" && view.canCancel) {

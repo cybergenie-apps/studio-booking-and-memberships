@@ -132,7 +132,14 @@ export async function handleStripeWebhook(raw: string, signature: string) {
     const subscription = identifier(details.subscription);
     const payment = details.metadata?.payment_id;
     if (!payment || !subscription) return "ignored";
-    return applyPaymentEvent(event.id,{...empty,payment,subscription,
+    let periodIntent:string|null=null;
+    if(event.type==="invoice.paid"&&invoice.amount_paid>0&&integrationsMode()==="live") {
+      const payments=invoice.payments && !invoice.payments.has_more?invoice.payments.data:
+        (await stripeClient().invoicePayments.list({invoice:invoice.id,status:"paid",limit:20})).data;
+      const paid=payments.filter(row=>row.status==="paid"&&row.amount_paid===invoice.amount_paid&&row.payment.type==="payment_intent");
+      if(paid.length===1)periodIntent=identifier(paid[0].payment.payment_intent??null);
+    }
+    return applyPaymentEvent(event.id,{...empty,payment,subscription,checkout:"renewal:"+invoice.id,intent:periodIntent,
       category:event.type === "invoice.paid" ? "renewal" : "renewal_failed",
       amount:invoice.amount_paid,currency:invoice.currency});
   }

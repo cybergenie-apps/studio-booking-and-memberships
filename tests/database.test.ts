@@ -83,11 +83,15 @@ if (definition.slug === "studio-booking") {
   try {
     must(await db.from("app_credit_uses").insert({pass_id:passId,enrollment_id:bookingId,cycle:0}));
     const next = {p_event_id:renewalId,p_payment:charge.id,p_category:"renewal",p_amount:5000,p_currency:"usd",
-      p_checkout:null,p_intent:null,p_subscription:"sub_cycle_fixture",p_occurred_at:10};
+      p_checkout:"renewal:"+renewalId,p_intent:"pi_yearly_"+passId,p_subscription:"sub_cycle_fixture",p_occurred_at:10};
     assert.equal(must(await db.rpc("app_apply_payment",next)),"active");
     assert.equal(must(await db.rpc("app_apply_payment",next)),"duplicate");
     const renewed = first(must(await db.from("app_records").select("*").eq("id",passId).single()) as AppRecord|null);
     assert.equal(renewed.data.credit_cycle,1);
+    const period=must(await db.from("app_payments").select("amount,status,provider_intent").eq("provider_checkout",next.p_checkout).single());
+    assert.ok(period);
+    assert.equal(period.amount,5000);
+    assert.equal(period.provider_intent,next.p_intent);
     assert.deepEqual(must(await db.from("app_credit_uses").select("enrollment_id").eq("pass_id",passId).eq("cycle",1)),[]);
     assert.equal(must(await db.rpc("app_apply_payment",{...next,p_event_id:failedId,p_category:"renewal_failed",p_occurred_at:20})),"overdue");
     const failed = first(must(await db.from("app_records").select("*").eq("id",passId).single()) as AppRecord|null);
@@ -99,4 +103,34 @@ if (definition.slug === "studio-booking") {
     must(await db.from("app_records").delete().in("id",[bookingId,passId]));
   }
   console.log("✓ Recurring membership renewal resets credits and failed billing marks the pass overdue");
+}
+
+const ownerId = (JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {owner:string}).owner;
+const offlineId = randomUUID();
+const invoice = first(must(await db.from("app_records").insert({kind:"invoice",title:"Synthetic offline payment test",
+  status:"open",amount_cents:5000}).select("*").single()) as AppRecord|null);
+const recordReceipt = (request:string,cents:number) => db.rpc("app_record_offline_payment",{
+  p_actor:ownerId,p_record:invoice.id,p_key:request,p_amount:cents,p_tender:"check",p_note:"Synthetic check",
+  p_received:"2026-11-27T20:00:00.000Z",p_purpose:"invoice",p_target:"paid",
+});
+try {
+  const [one,two] = await Promise.all([recordReceipt(offlineId,1500),recordReceipt(offlineId,1500)]);
+  assert.equal(one.error,null,one.error?.message);
+  assert.equal(two.error,null,two.error?.message);
+  const receipts = must(await db.from("app_payments").select("*").eq("record_id",invoice.id)) as Charge[];
+  assert.equal(receipts.length,1,"A duplicate receipt key posts the same payment once.");
+  assert.equal(receipts[0].tender,"check");
+  const tooMuch = await recordReceipt(randomUUID(),3501);
+  assert.match(tooMuch.error?.message ?? "",/remaining balance/);
+  const changed = await db.rpc("app_reverse_offline_payment",{
+    p_actor:ownerId,p_record:invoice.id,p_payment:offlineId,p_reason:"Duplicate check entry",
+  });
+  assert.equal(changed.error,null,changed.error?.message);
+  const updated = first(must(await db.from("app_records").select("*").eq("id",invoice.id).single()) as AppRecord|null);
+  assert.equal(updated.data.paid_cents,0);
+  assert.equal(updated.status,"open");
+  console.log("✓ Offline receipt retries, balance and reversal");
+} finally {
+  must(await db.from("app_payments").delete().eq("record_id",invoice.id));
+  must(await db.from("app_records").delete().eq("id",invoice.id));
 }

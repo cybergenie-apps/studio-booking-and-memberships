@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { StudioTimetable } from "./studio-timetable";
 import { useRouter } from "next/navigation";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, Intake, PublicOffer } from "@/lib/model";
@@ -14,11 +15,11 @@ type CatalogResponse = {
   options:{id:string;kind:string;activity:string;title:string;amount:number}[];
 };
 
-export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:string;pass?:string;defaultZone:string}) {
+export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initialMode?:string;initialOffer?:string;pass?:string;defaultZone:string}) {
   const router = useRouter();
   const [mode,setMode] = useState<Intake>(app.intake.find((item) => item.key === initialMode) ?? app.intake[0]);
   const [catalog,setCatalog] = useState<CatalogResponse|null>(null);
-  const [offer,setOffer] = useState("");
+  const [offer,setOffer] = useState(initialOffer ?? "");
   const [name,setName] = useState("");
   const [email,setEmail] = useState("");
   const [phone,setPhone] = useState("");
@@ -67,6 +68,19 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
     finally { setBusy(false); }
   }
 
+  const renderOffer=(item:PublicOffer)=><label key={item.id} className={"offer"+(offer === item.id ? " chosen" : "")}>
+          <input type="radio" name="offer" value={item.id} checked={offer === item.id} required
+            onChange={() => {setOffer(item.id);setData({});requestId.current=null;setError("");}}/>
+          <span><strong>{item.title}</strong>
+            {item.starts_at ? <small>{displayDate(item.starts_at,stringValue(item.detail.timezone))}</small> : null}
+            {item.description ? <small>{item.description}</small> : null}
+          {mode.catalog==="session" ? <small>{[
+            item.detail.location_name,item.detail.instructor_name,item.detail.level,
+            typeof item.available==="number"?(item.available===0?"Full · waitlist available":item.available+" open spots"):null,
+          ].filter(Boolean).join(" · ")}</small>:null}</span>
+          {item.amount_cents ? <span className="offer-price">{Money(item.amount_cents)}</span>:null}
+        </label>;
+
   return <main className="public-frame public-flow">
     <div className="flow-intro">
       <Link className="back-link" href="/"><Glyph name="left" size={15}/> {app.title}</Link>
@@ -87,14 +101,8 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
         <legend>{mode.catalogLabel}</legend>
         {!catalog ? <p className="muted">Loading availability…</p> : null}
         {catalog && !offers.length ? <p className="empty-inline">There are no public options available right now.</p> : null}
-        {offers.map((item) => <label key={item.id} className={"offer"+(offer === item.id ? " chosen" : "")}>
-          <input type="radio" name="offer" value={item.id} checked={offer === item.id} required
-            onChange={() => {setOffer(item.id);setData({});requestId.current=null;setError("");}}/>
-          <span><strong>{item.title}</strong>
-            {item.starts_at ? <small>{displayDate(item.starts_at,stringValue(item.detail.timezone))}</small> : null}
-            {item.description ? <small>{item.description}</small> : null}</span>
-          {item.amount_cents ? <span className="offer-price">{Money(item.amount_cents)}</span>:null}
-        </label>)}
+        {mode.catalog==="session" && offers.length ? <StudioTimetable offers={offers} zone={defaultZone} render={renderOffer}/>:
+          offers.map(renderOffer)}
       </fieldset>:null}
       <div className="subhead"><h2>Contact details</h2></div>
       <div className="form-grid">

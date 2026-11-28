@@ -74,3 +74,21 @@ test("weekly copies keep local time through daylight-saving changes", () => {
   const [skipped] = weeklySlots("2026-03-01T10:30:00Z","2026-03-01T11:30:00Z",zone,1);
   assert.match(skipped.issue ?? "",/clock change/);
 });
+
+test("rolling schedules retain local time and skip blackout dates", async () => {
+  const {rollingSlots} = await import("../lib/weekly-sessions");
+  const slots = rollingSlots({start:"2026-03-01T17:00:00Z",end:"2026-03-01T18:00:00Z",zone:"America/Los_Angeles",
+    today:"2026-03-01",from:"2026-03-01",days:22,cadence:"weekly",blackouts:["2026-03-15"]});
+  assert.deepEqual(slots.map(slot=>slot.day),["2026-03-08","2026-03-22"]);
+  assert.equal(slots[0].startsAt,"2026-03-08T16:00:00.000Z");
+});
+
+test("studio presets map CSV file formats and report invalid credit counts", async () => {
+  const {studioCsvRows} = await import("../lib/studio-import-format");
+  const mindbody=studioCsvRows("Mindbody","Client First Name,Client Last Name,Client Email,Pricing Option,Sessions Remaining\nAvery,One,avery@example.test,Five classes,3");
+  const momence=studioCsvRows("Momence","Name,Member email,Pass Name,Credits Left\nTaylor,taylor@example.test,Morning classes,7");
+  const walla=studioCsvRows("Walla","Client Name,Client Email,Pricing Plan,Remaining Credits\nAvery,avery@example.test,Five classes,two");
+  assert.equal(mindbody[0].balance,3);
+  assert.equal(momence[0].balance,7);
+  assert.match(walla[0].issue,/remaining credit/);
+});

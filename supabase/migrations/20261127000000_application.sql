@@ -1,7 +1,7 @@
 create table public.app_profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   name text not null check (length(name) between 1 and 120),
-  role text not null check (role in ('owner','manager','staff','vendor','customer')),
+  role text not null check (role in ('owner','manager','staff','vendor','customer','instructor')),
   location_id uuid,
   customer_id uuid,
   active boolean not null default true
@@ -94,6 +94,9 @@ create table public.app_payments (
   status text not null default 'open' check (status in ('open','paid','void','issue','refunded')),
   target_status text,
   period text check (period in ('month','year')),
+  tender text not null default 'stripe' check (tender in ('stripe','cash','check','bank','other')),
+  reference text,
+  recorded_by uuid references public.app_profiles(id),
   provider_checkout text unique,
   provider_intent text,
   provider_subscription text,
@@ -246,7 +249,7 @@ begin
     select * into pass from public.app_records where id = p_credit;
     if pass.kind is distinct from 'pass' or pass.status <> 'active'
       or pass.customer_id is distinct from (p_row->>'customer_id')::uuid or pass.customer_id is null
-      or (pass.data->>'expires_on')::date < current_date then
+      or (pass.data->>'expires_on')::date < current_date or (pass.data->>'valid_from')::date>current_date then
       raise exception 'CREDIT: Select an active pass for this customer.';
     end if;
     select cycle into pass_cycle from public.app_credit_uses where enrollment_id = rid and pass_id = p_credit;
@@ -296,10 +299,36 @@ begin
     version = app_records.version + 1, updated_at = now()
   returning * into saved;
 
+  if saved.kind='session' and previous.id is not null and
+    (saved.starts_at is distinct from previous.starts_at or saved.ends_at is distinct from previous.ends_at or
+      saved.assignee_id is distinct from previous.assignee_id or saved.status='cancelled' and previous.status<>'cancelled') then
+    if saved.status='cancelled' then
+      update public.app_records set status='cancelled',hold_until=null,version=version+1,updated_at=now(),
+        data=data || jsonb_build_object('cancelled_by_studio',saved.version)
+        where kind='enrollment' and parent_id=rid and status in ('reserved','waitlisted','payment_due');
+      delete from public.app_credit_uses where enrollment_id in (
+        select id from public.app_records where parent_id=rid and status='cancelled' and data->>'cancelled_by_studio'=saved.version::text);
+      delete from public.app_allocations where resource_id=rid and record_id in (
+        select id from public.app_records where parent_id=rid and status='cancelled');
+    else
+      update public.app_records set starts_at=saved.starts_at,ends_at=saved.ends_at,assignee_id=saved.assignee_id,
+        version=version+1,updated_at=now() where kind='enrollment' and parent_id=rid and status in ('reserved','waitlisted','payment_due');
+      update public.app_allocations set starts_at=saved.starts_at,ends_at=saved.ends_at where resource_id=rid
+        and record_id in (select id from public.app_records where kind='enrollment' and parent_id=rid and status in ('reserved','payment_due'));
+    end if;
+  end if;
   delete from public.app_allocations where record_id = rid;
   insert into public.app_allocations(record_id,resource_id,starts_at,ends_at,quantity,expires_at)
     select rid, unnest(p_resources), begin_at, finish_at, p_quantity, hold;
-  delete from public.app_credit_uses where enrollment_id = rid;
+  if previous.kind='enrollment' and saved.status='cancelled' and (
+       previous.data->>'late_cancel_credit'='true' or
+       (previous.status='reserved' and previous.data->>'keep_late_credit'='true' and previous.starts_at is not null
+        and now() > previous.starts_at - make_interval(hours=>coalesce((previous.data->>'cancel_hours')::integer,0)))
+     ) and exists (select 1 from public.app_credit_uses where enrollment_id=rid) then
+    update public.app_records set data=data || '{"late_cancel_credit":true}'::jsonb where id=rid returning * into saved;
+  else
+    delete from public.app_credit_uses where enrollment_id = rid;
+  end if;
   if p_credit is not null then
     insert into public.app_credit_uses(enrollment_id, pass_id, cycle) values (rid,p_credit,pass_cycle);
   end if;
@@ -367,7 +396,7 @@ begin
     end if;
     return result;
   end if;
-  if exists (select 1 from public.app_payments where record_id = p_record and purpose = p_purpose and status in ('paid','issue')) then
+  if exists (select 1 from public.app_payments where record_id = p_record and purpose = p_purpose and status = 'issue') then
     raise exception 'PAYMENT: This charge has already been collected or needs reconciliation.';
   end if;
   insert into public.app_payments (record_id,purpose,amount,currency,period,target_status)
@@ -389,7 +418,7 @@ begin
     on conflict do nothing;
   if not found then return 'duplicate'; end if;
   select * into pay from public.app_payments where id = p_payment;
-  if pay.id is null then return 'unlinked'; end if;
+  if pay.id is null or pay.tender <> 'stripe' then return 'unlinked'; end if;
   -- Payment creation follows the same record-then-payment lock order.
   select * into item from public.app_records where id = pay.record_id for update;
   select * into pay from public.app_payments where id = p_payment for update;
@@ -410,6 +439,14 @@ begin
   if p_category in ('renewal','renewal_failed','subscription_ended') then
     if pay.period is null or pay.provider_subscription is null
       or pay.provider_subscription is distinct from p_subscription then return 'unmatched'; end if;
+    if p_category='renewal' and p_amount>0 then
+      if p_currency<>'usd' then return 'unmatched';end if;
+      insert into public.app_payments(record_id,purpose,amount,currency,status,provider_checkout,provider_intent,paid_at)
+        values(item.id,'membership',p_amount,'usd','paid',coalesce(p_checkout,'renewal-event:'||p_event_id),p_intent,
+          case when p_occurred_at>0 then to_timestamp(p_occurred_at) else now() end)
+        on conflict(provider_checkout) do nothing;
+      if not found then return 'duplicate';end if;
+    end if;
     state := case when p_category = 'renewal' then 'active'
       when p_category = 'subscription_ended' then 'ended' else 'overdue' end;
     if item.status not in ('cancelled','archived','ended') and
@@ -483,3 +520,302 @@ grant execute on function public.app_save_record(uuid,jsonb,uuid[],integer,uuid,
   public.app_begin_payment(uuid,integer,text,integer,text,text),
   public.app_apply_payment(text,uuid,text,integer,text,text,text,text,bigint),
   public.app_claim_messages(integer) to service_role;
+
+
+create function public.app_record_offline_payment(
+  p_actor uuid,p_record uuid,p_key uuid,p_amount integer,p_tender text,p_note text,
+  p_received timestamptz,p_purpose text,p_target text
+) returns public.app_records language plpgsql set search_path = public, pg_catalog as $$
+declare
+  item public.app_records;
+  prior public.app_payments;
+  paid_total integer;
+begin
+  select * into item from public.app_records where id=p_record for update;
+  if item.id is null then raise exception 'PAYMENT: This billing record is unavailable.'; end if;
+  select * into prior from public.app_payments where id=p_key;
+  if prior.id is not null then
+    if prior.record_id<>p_record or prior.amount<>p_amount or prior.tender<>p_tender or prior.reference is distinct from p_note
+      or prior.paid_at is distinct from p_received then
+      raise exception 'PAYMENT: This payment request has already been used.';
+    end if;
+    return item;
+  end if;
+  if not exists (select 1 from public.app_profiles where id=p_actor and active and role in ('owner','manager')) then
+    raise exception 'PAYMENT: A manager is needed to record offline payments.';
+  end if;
+  if item.kind not in ('invoice','pass','reservation','sale') or item.status not in ('open','overdue','pending','confirmed')
+      or item.hold_until <= clock_timestamp() then
+    raise exception 'PAYMENT: This record does not currently accept payment.';
+  end if;
+  if p_tender not in ('cash','check','bank','other') or p_amount is null or p_amount<=0 then
+    raise exception 'PAYMENT: Enter a positive amount and choose a tender.';
+  end if;
+  if exists (select 1 from public.app_payments where record_id=item.id and status in ('open','issue')) then
+    raise exception 'PAYMENT: Finish or expire the active online checkout before recording an offline payment.';
+  end if;
+  select coalesce(sum(amount-refunded),0)::integer into paid_total from public.app_payments
+    where record_id=item.id and status in ('paid','refunded');
+  if p_amount > item.amount_cents - paid_total then
+    raise exception 'PAYMENT: This receipt exceeds the remaining balance.';
+  end if;
+  insert into public.app_payments (id,record_id,purpose,amount,currency,status,tender,reference,paid_at,recorded_by)
+    values(p_key,item.id,p_purpose,p_amount,'usd','paid',p_tender,p_note,p_received,p_actor);
+  paid_total := paid_total + p_amount;
+  update public.app_records set
+    status = case when paid_total>=item.amount_cents then coalesce(p_target,status) else status end,
+    hold_until = case when paid_total>=item.amount_cents and p_target in ('confirmed','reserved') then null else hold_until end,
+    data=data || jsonb_build_object('paid_cents',paid_total,'payment_status',
+      case when paid_total>=item.amount_cents then 'paid' else 'partial' end),
+    version=version+1,updated_at=now() where id=item.id returning * into item;
+  if paid_total>=item.amount_cents and p_target in ('confirmed','reserved') then
+    update public.app_allocations set expires_at=null where record_id=item.id;
+  end if;
+  insert into public.app_events(record_id,actor_id,type,detail) values(item.id,p_actor,'offline_payment_received',
+    jsonb_build_object('payment',p_key,'amount',p_amount,'tender',p_tender,'received_at',p_received));
+  return item;
+end;
+$$;
+
+create function public.app_reverse_offline_payment(p_actor uuid,p_record uuid,p_payment uuid,p_reason text)
+returns public.app_records language plpgsql set search_path = public, pg_catalog as $$
+declare
+  item public.app_records;
+  payment public.app_payments;
+  paid_total integer;
+begin
+  if not exists (select 1 from public.app_profiles where id=p_actor and active and role in ('owner','manager')) then
+    raise exception 'PAYMENT: A manager is needed to reverse offline payments.';
+  end if;
+  select * into item from public.app_records where id=p_record for update;
+  select * into payment from public.app_payments where id=p_payment and record_id=p_record for update;
+  if item.id is null or payment.id is null or payment.tender='stripe' then
+    raise exception 'PAYMENT: This offline receipt is unavailable.';
+  end if;
+  if payment.status='refunded' then return item; end if;
+  if exists (select 1 from public.app_payments where record_id=item.id and status in ('open','issue')) then
+    raise exception 'PAYMENT: Finish or expire the active online checkout before reversing an offline payment.';
+  end if;
+  if item.data->>'manual_period'='true' and exists(select 1 from public.app_credit_uses where pass_id=item.id) then
+    raise exception 'PAYMENT: This membership has been used. Resolve its attendance and credits before reversing.';
+  end if;
+  update public.app_payments set status='refunded',refunded=amount where id=payment.id;
+  select coalesce(sum(amount-refunded),0)::integer into paid_total from public.app_payments
+    where record_id=item.id and status in ('paid','refunded');
+  update public.app_records set status=case when kind in ('invoice','sale') and status='paid' then 'open' when data->>'manual_period'='true' and paid_total=0 then 'cancelled' else status end,
+    data=data || jsonb_build_object('paid_cents',paid_total,'payment_status',
+      case when paid_total=0 then 'unpaid' else 'partial' end),
+    version=version+1, updated_at=now() where id=item.id returning * into item;
+  insert into public.app_events(record_id,actor_id,type,detail) values(item.id,p_actor,'offline_payment_reversed',
+    jsonb_build_object('payment',p_payment,'amount',payment.amount,'reason',p_reason));
+  return item;
+end;
+$$;
+
+revoke all on function public.app_record_offline_payment(uuid,uuid,uuid,integer,text,text,timestamptz,text,text),
+  public.app_reverse_offline_payment(uuid,uuid,uuid,text) from public, anon, authenticated;
+grant execute on function public.app_record_offline_payment(uuid,uuid,uuid,integer,text,text,timestamptz,text,text),
+  public.app_reverse_offline_payment(uuid,uuid,uuid,text) to service_role;
+
+create function public.app_materialize_schedule(
+  p_actor uuid,p_source uuid,p_version integer,p_copies jsonb,p_rule uuid default null,p_rule_version integer default null
+) returns jsonb language plpgsql set search_path = public, pg_catalog as $$
+declare
+  actor public.app_profiles;
+  source public.app_records;
+  rule public.app_records;
+  entry jsonb;
+  draft jsonb;
+  item_date text;
+  result jsonb := '[]'::jsonb;
+  failure text;
+begin
+  select * into source from public.app_records where id=p_source and kind in ('session','departure') for update;
+  if source.id is null or source.version<>p_version then raise exception 'STALE: This schedule changed. Refresh and try again.'; end if;
+  if p_rule is null then
+    select * into actor from public.app_profiles where id=p_actor and active;
+    if actor.id is null or actor.role not in ('owner','manager','staff')
+       or (actor.role='staff' and actor.location_id is not null and actor.location_id is distinct from source.location_id)
+       or source.status<>'open' or source.starts_at<=now() then
+      raise exception 'SCHEDULE: Use an open session that you can edit.';
+    end if;
+  else
+    select * into rule from public.app_records where id=p_rule and kind='schedule_rule' for update;
+    if rule.id is null or rule.parent_id is distinct from source.id or rule.version is distinct from p_rule_version
+       or rule.status<>'active' or source.status in ('archived','cancelled') then
+      raise exception 'STALE: The schedule rule changed. Refresh and try again.';
+    end if;
+  end if;
+  if jsonb_array_length(p_copies) not between 1 and 12 then raise exception 'SCHEDULE: Choose one to twelve occurrences.'; end if;
+  for entry in select value from jsonb_array_elements(p_copies) loop
+    item_date := entry->>'day';
+    draft := entry->'row';
+    if entry ? 'issue' then
+      result := result || jsonb_build_object('day',item_date,'state','unavailable','detail',entry->>'issue');
+      continue;
+    end if;
+    if (draft->>'kind') is distinct from source.kind or (draft->>'status') is distinct from 'open'
+      or (draft->>'location_id')::uuid is distinct from source.location_id then
+      raise exception 'SCHEDULE: Copies must use the original location and record type.';
+    end if;
+    if exists (select 1 from public.app_records where id=(draft->>'id')::uuid) then
+      result := result || jsonb_build_object('day',item_date,'state','already_scheduled');
+      continue;
+    end if;
+    begin
+      perform public.app_save_record(p_actor,draft,
+        array(select value::uuid from jsonb_array_elements_text(entry->'resources')),
+        p_event=>jsonb_build_object('origin','schedule_series','source_id',p_source,'rule_id',p_rule));
+      result := result || jsonb_build_object('day',item_date,'state','created');
+    exception when raise_exception then
+      get stacked diagnostics failure=message_text;
+      if failure !~ '^(CAPACITY|SCHEDULE):' then raise; end if;
+      result := result || jsonb_build_object('day',item_date,'state','conflict','detail',regexp_replace(failure,'^[A-Z_]+: *',''));
+    end;
+  end loop;
+  return result;
+end;
+$$;
+revoke all on function public.app_materialize_schedule(uuid,uuid,integer,jsonb,uuid,integer) from public, anon, authenticated;
+grant execute on function public.app_materialize_schedule(uuid,uuid,integer,jsonb,uuid,integer) to service_role;
+
+create table public.app_studio_waivers (
+  customer_id uuid not null references public.app_records(id),
+  revision text not null,
+  enrollment_id uuid not null references public.app_records(id),
+  signed_name text not null check(length(signed_name) between 2 and 120),
+  terms text not null,
+  document_hash text not null check(length(document_hash)=64),
+  signed_at timestamptz not null default now(),
+  primary key(customer_id,revision)
+);
+alter table public.app_studio_waivers enable row level security;
+revoke all on public.app_studio_waivers from public,anon,authenticated;
+grant all on public.app_studio_waivers to service_role;
+create function public.app_sign_studio_waiver(p_enrollment uuid,p_revision text,p_name text,p_digest text)
+returns void language plpgsql set search_path=public,pg_catalog as $$
+declare
+  item public.app_records;
+begin
+  select * into item from public.app_records where id=p_enrollment and kind='enrollment' for update;
+  if item.id is null or item.customer_id is null or item.status not in ('payment_due','reserved','waitlisted') or
+     item.hold_until<=now() or item.data->>'waiver_revision' is distinct from p_revision then
+    raise exception 'SCHEDULE: This waiver is unavailable.';
+  end if;
+  insert into public.app_studio_waivers (customer_id,revision,enrollment_id,signed_name,terms,document_hash)
+    values (item.customer_id,p_revision,item.id,p_name,item.data->>'waiver_text',p_digest)
+    on conflict do nothing;
+  if found then
+    insert into public.app_events(record_id,type,detail)
+      values(item.id,'waiver_signed',jsonb_build_object('revision',p_revision));
+  end if;
+end;
+$$;
+revoke all on function public.app_sign_studio_waiver(uuid,text,text,text) from public,anon,authenticated;
+grant execute on function public.app_sign_studio_waiver(uuid,text,text,text) to service_role;
+
+create function public.app_studio_availability(p_sessions uuid[])
+returns table (id uuid,available integer)
+language sql stable set search_path=public,pg_catalog as $$
+  select s.id,greatest(0,coalesce((s.data->>'capacity')::integer,1)-coalesce(sum(a.quantity),0))::integer
+  from public.app_records s
+  left join public.app_allocations a on a.resource_id=s.id and (a.expires_at is null or a.expires_at>now())
+  where s.kind='session' and s.status='open' and s.data->>'public'='true' and s.id=any(p_sessions)
+  group by s.id
+$$;
+revoke all on function public.app_studio_availability(uuid[]) from public,anon,authenticated;
+grant execute on function public.app_studio_availability(uuid[]) to service_role;
+
+create table public.app_studio_cash_terms (
+  id uuid primary key,
+  original_id uuid not null references public.app_records(id),
+  pass_id uuid not null references public.app_records(id),
+  first_day date not null,
+  last_day date not null check(last_day>=first_day),
+  payment_id uuid not null unique references public.app_payments(id),
+  unique(original_id,first_day)
+);
+alter table public.app_studio_cash_terms enable row level security;
+revoke all on public.app_studio_cash_terms from anon,authenticated;
+grant select,insert on public.app_studio_cash_terms to service_role;
+
+create function public.app_studio_cash_membership(p_actor uuid,p_source uuid,p_action uuid,p_from date,p_through date,
+  p_tender text,p_reference text)
+returns public.app_records language plpgsql set search_path=public,pg_catalog as $$
+declare prior public.app_studio_cash_terms; source public.app_records; result public.app_records;
+  period text; credits jsonb; pay uuid:=gen_random_uuid();
+begin
+  if not exists(select 1 from public.app_profiles where id=p_actor and role in ('owner','manager') and active) then
+    raise exception 'PAYMENT: A manager is needed to activate a cash membership.';
+  end if;
+  select * into source from public.app_records where id=p_source and kind='pass' for update;
+  if source.id is null or source.customer_id is null then raise exception 'PAYMENT: Choose a member pass.';end if;
+  select * into prior from public.app_studio_cash_terms where id=p_action;
+  if prior.id is not null then
+    if prior.original_id<>p_source or prior.first_day<>p_from or prior.last_day<>p_through then
+      raise exception 'PAYMENT: This receipt request is already used.';
+    end if;
+    select * into result from public.app_records where id=prior.pass_id;
+    return result;
+  end if;
+  period:=source.data->>'period';
+  if period is null or period not in ('month','year') or source.amount_cents<=0 or p_tender not in ('cash','check','bank','other')
+    or p_through<p_from or p_through>p_from+interval '2 years'
+    or (source.status<>'pending' and source.data->>'manual_period' is distinct from 'true')
+    or source.status not in ('pending','active','ended')
+    or (source.status<>'pending' and p_from<=coalesce((source.data->>'expires_on')::date,p_through))
+    or exists(select 1 from public.app_payments where record_id=source.id and
+      (provider_subscription is not null or status in ('open','issue')))
+  then raise exception 'PAYMENT: Use a cash-funded recurring pass, settle existing checkout and choose a new term.';end if;
+  perform pg_advisory_xact_lock(hashtextextended(source.customer_id::text,74));
+  if exists(select 1 from public.app_studio_cash_terms t
+    join public.app_records r on r.id=t.pass_id and r.status<>'cancelled'
+    where r.customer_id=source.customer_id and r.parent_id is not distinct from source.parent_id and
+      daterange(t.first_day,t.last_day,'[]') && daterange(p_from,p_through,'[]')) then
+    raise exception 'PAYMENT: The member already has this pass for part of the requested term.';
+  end if;
+  credits:=(source.data-'last_billing_timestamp'-'last_billing_at'-'last_billing_amount')||
+    jsonb_build_object('manual_period',true,'valid_from',p_from,'expires_on',p_through,'paid_cents',source.amount_cents,
+      'payment_status','paid','credit_cycle',0);
+  if source.status='pending' then
+    update public.app_records set data=credits,status='active',version=version+1,updated_at=now() where id=source.id returning * into result;
+  else
+    insert into public.app_records(id,kind,title,status,data,customer_id,location_id,parent_id,amount_cents)
+      values(p_action,'pass',left(source.title||' · '||p_from::text,180),'active',credits,source.customer_id,source.location_id,
+        source.parent_id,source.amount_cents) returning * into result;
+  end if;
+  insert into public.app_payments(id,record_id,purpose,amount,currency,status,tender,reference,paid_at,recorded_by)
+    values(pay,result.id,'membership',source.amount_cents,'usd','paid',p_tender,p_reference,now(),p_actor);
+  insert into public.app_studio_cash_terms(id,original_id,pass_id,first_day,last_day,payment_id)
+    values(p_action,source.id,result.id,p_from,p_through,pay);
+  insert into public.app_events(record_id,type,actor_id,detail) values(result.id,'manual_membership_activated',p_actor,
+    jsonb_build_object('start',p_from,'through',p_through,'payment',pay));
+  return result;
+end;
+$$;
+revoke all on function public.app_studio_cash_membership(uuid,uuid,uuid,date,date,text,text) from public,anon,authenticated;
+grant execute on function public.app_studio_cash_membership(uuid,uuid,uuid,date,date,text,text) to service_role;
+
+create function public.app_studio_attendance_cohorts(p_from timestamptz,p_through timestamptz,p_location uuid,p_detail text)
+returns table(previous_members integer,returning_members integer,first_visits integer)
+language sql stable set search_path=public,pg_catalog as $$
+  with visits as (
+    select e.customer_id,e.starts_at
+    from public.app_records e
+    join public.app_records s on s.id=e.parent_id and s.kind='session'
+    left join public.app_records i on i.id=(s.data->>'instructor')::uuid and i.kind='instructor'
+    where e.kind='enrollment' and e.status in ('completed','checked_in') and e.customer_id is not null
+      and e.starts_at<p_through and (p_location is null or s.location_id=p_location)
+      and (coalesce(p_detail,'')='' or strpos(lower(coalesce(i.title,'')||' '||coalesce(s.data->>'style','')),lower(p_detail))>0)
+  ), members as (
+    select customer_id,min(starts_at) as first_visit,
+      bool_or(starts_at>=p_from-(p_through-p_from) and starts_at<p_from) as previous,
+      bool_or(starts_at>=p_from) as current
+    from visits group by customer_id
+  )
+  select count(*) filter(where previous)::integer,count(*) filter(where previous and current)::integer,
+    count(*) filter(where first_visit>=p_from and current)::integer
+  from members
+$$;
+revoke all on function public.app_studio_attendance_cohorts(timestamptz,timestamptz,uuid,text) from public,anon,authenticated;
+grant execute on function public.app_studio_attendance_cohorts(timestamptz,timestamptz,uuid,text) to service_role;

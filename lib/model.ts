@@ -1,4 +1,4 @@
-export type Role = "owner" | "manager" | "staff" | "vendor" | "customer";
+export type Role = "owner" | "manager" | "staff" | "vendor" | "customer" | "instructor";
 
 export type Profile = {
   id: string;
@@ -77,6 +77,8 @@ export type Charge = {
   provider_subscription: string | null;
   checkout_url: string | null;
   refunded: number;
+  tender?: "stripe"|"cash"|"check"|"bank"|"other";
+  reference?: string | null;
   created_at: string;
   paid_at: string | null;
 };
@@ -181,6 +183,7 @@ export type AppDefinition = {
 };
 
 export type PublicOffer = {
+  available?: number;
   id: string;
   title: string;
   starts_at: string | null;
@@ -238,6 +241,7 @@ export function allowedStates(entity: Entity, status: string): readonly string[]
 export function canView(profile: Profile, record: AppRecord) {
   if (profile.role === "owner" || profile.role === "manager") return true;
   if (profile.role === "staff") return !profile.location_id || profile.location_id === record.location_id;
+  if (profile.role==="instructor") return ["enrollment","session"].includes(record.kind) && record.assignee_id===profile.id;
   if (profile.role === "vendor") return record.assignee_id === profile.id;
   return !!profile.customer_id && (record.id === profile.customer_id || record.customer_id === profile.customer_id);
 }

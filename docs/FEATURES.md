@@ -65,12 +65,68 @@ Studio staff can see which dates were created and which ones need a schedule cha
 
 ## How to verify
 
-The browser test buys a test membership, joins a full class’s waitlist, frees the occupied spot, moves the member into it, checks them in, and verifies remaining credits. The database suite verifies row access and concurrent booking and reconciliation behavior. Automated tests use local Auth and database services with synthetic records, a simulated Stripe Checkout, and a local delivery queue.
+Run `npm run check` for lint, types, unit tests and a production build. With a fresh local Supabase database and demo seed, run `npm run test:db` and `npm run test:e2e`. See [deployment and local setup](DEPLOY.md) for the required environment. The suites use fictional records and simulated providers.
 
-The browser test creates a weekly copy, skips a room conflict, and verifies that retrying creates no duplicates. Unit tests cover daylight-saving time.
+The browser suite verifies a class waitlist and member credits, weekly schedule conflicts, recurring cash terms, a file-only CSV import with pricing and an instructor’s own roster. The database suite checks renewal receipts and credit cycles.
 
 ## Workflow references
 
 [Mindbody fitness](https://www.mindbodyonline.com/business/fitness) · [WellnessLiving plans](https://www.wellnessliving.com/pricing/) · [WellnessLiving membership settings](https://help.wellnessliving.com/en/articles/9558933-membership-settings) · [WellnessLiving class scheduling](https://help.wellnessliving.com/en/articles/10517864-schedule-a-class) · [Openfront Gym scheduling](https://docs.openship.org/docs/openfront/gym)
 
 The shared scope covers day-to-day first-party workflows. Vendor-operated marketplaces, live OTA and accounting sync, native mobile apps, payroll, and general-purpose website builders are separate products or integrations.
+
+## Rolling schedule rules
+
+Open **Schedule rules** and choose an existing class. Set the publication horizon and optional blackout dates, then set the rule to **Active**. Scheduled processing publishes future copies in the location’s time zone. The same occurrence is only created once. Staff can pause the rule to stop generation.
+
+## Members, waivers and cancellations
+
+Invite a member account linked to the studio contact. After sign-in, the member sees upcoming visits, visit history, memberships and remaining pack credits. Selecting a record opens its private customer controls.
+
+In **Waivers**, publish the terms and select the waiver on a class. The booking page preserves the terms version. A member can sign from the booking link, and the same revision covers later visits. Staff can check in a member after the required waiver is signed.
+
+Set **Early cancellation hours** and optionally **Keep the credit on a late cancel** on a class. The policy is recorded with the enrollment. On-time cancellations release the seat and any reserved credit. A configured late cancellation releases the seat and retains the credit used for the booking.
+
+## Website booking widget
+
+Edit a location and list the HTTPS website origins allowed to frame its booking widget. Copy the embed snippet from that record. The widget shows published options from the location and links to the app to finish booking. Capacity and price are checked again during booking.
+
+## Import studio CSV files
+
+Open **Import studio records**, choose Mindbody, Momence or Walla, and upload an exported CSV. Preview the name and email matches and any class credits. Supported pack rows use a whole remaining credit count and optional ISO expiry date. Imports use files supplied by the operator. For refunds, original charges and waiver documents, keep the underlying source records available for reconciliation.
+
+## Automatic waitlist and instructor access
+
+Set **Automatically offer open seats** on a class. Scheduled processing checks the original queue order and promotes the next eligible member. Valid passes hold the seat and paid bookings receive a payment window.
+
+Use **Team access** to invite an instructor, then link the account to an instructor record. The instructor can open assigned sessions, see the roster and check in attendees. Moving or canceling an occurrence updates the relevant enrollments and queues a message to the affected roster.
+
+## Timetable, front desk and members
+
+The public class form filters by location, instructor, style, level, date and time. Full classes show their waitlist option. Staff can publish a recurring class rule and use the same availability for manual weekly copies. Review the roster when changing one session.
+
+From a member record, open **Member history** to see upcoming and prior visits, waiver completion and remaining pass credits. Owners and managers can also view payments. An assigned instructor can check attendance from their class roster.
+
+On a pending recurring pass, a manager can record a cash, check or bank receipt and enter the period it covers. Renew a cash-funded pass from **Customer tools**. Each renewal has its own term and receipt. Class credit redemption checks the term dates.
+
+Use **Import studio records** to preview a file exported from Mindbody, Momence or Walla. Review the member and pass rows, credit balances and source provenance. Imported waiver flags remain reference information. A signature taken in the app keeps its own evidence.
+
+Use **Reports** to see booked seats, attendance, returning members, class receipts and other payments. Filter by date, location, instructor or class style and download the detail as CSV. The retention rate compares the selected date range with the immediately preceding range of the same length.
+
+## Updated workflow screenshots
+
+### Studio schedule rule
+
+![A class rule has a source session and publication horizon.](screenshots/studio-schedule-rule.png)
+
+### Instructor roster
+
+![An instructor sees names and attendance status for their assigned class.](screenshots/instructor-roster.png)
+
+### Cash membership term
+
+![The front desk enters the dates and tender for a manual membership term.](screenshots/studio-cash-term.png)
+
+### Operations report
+
+![The workspace shows dated metrics and the records included in the CSV export.](screenshots/operations-report.png)
