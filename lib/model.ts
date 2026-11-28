@@ -56,6 +56,7 @@ export type MessageRow = {
   channel: "email" | "sms";
   recipient: string;
   subject: string;
+  studio_portal_token?:string|null;
   body: string;
   status: string;
   due_at: string;

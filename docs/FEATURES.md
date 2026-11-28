@@ -83,7 +83,7 @@ Open **Schedule rules** and choose an existing class. Set the publication horizo
 
 Invite a member account linked to the studio contact. After sign-in, the member sees upcoming visits, visit history, memberships and remaining pack credits. Selecting a record opens its private customer controls.
 
-In **Waivers**, publish the terms and select the waiver on a class. The booking page preserves the terms version. A member can sign from the booking link, and the same revision covers later visits. Staff can check in a member after the required waiver is signed.
+In **Waivers**, publish the terms and select the waiver on a class. The booking page preserves the terms version. A member can sign from the booking link, and the same revision covers later visits. The class roster and member history use the same signature by member and waiver revision. A new revision requires a fresh signature for new bookings. Staff can review the signed date and signer in **Waiver history**.
 
 Set **Early cancellation hours** and optionally **Keep the credit on a late cancel** on a class. The policy is recorded with the enrollment. On-time cancellations release the seat and any reserved credit. A configured late cancellation releases the seat and retains the credit used for the booking.
 
@@ -93,13 +93,13 @@ Edit a location and list the HTTPS website origins allowed to frame its booking 
 
 ## Import studio CSV files
 
-Open **Import studio records**, choose Mindbody, Momence or Walla, and upload an exported CSV. Preview the name and email matches and any class credits. Supported pack rows use a whole remaining credit count and optional ISO expiry date. Imports use files supplied by the operator. For refunds, original charges and waiver documents, keep the underlying source records available for reconciliation.
+Open **Import studio records**, choose Mindbody, Momence or Walla, and upload an exported CSV. Choose **Pricing options only** for a catalog without member emails, or load contacts and remaining credits separately. Preview each file before committing. Pricing imports create unpublished plans that staff can review before selling; they do not start a subscription. Preview the name and email matches and any class credits. Supported pack rows use a whole remaining credit count and optional ISO expiry date. Imports use files supplied by the operator. For refunds, original charges and waiver documents, keep the underlying source records available for reconciliation.
 
 ## Automatic waitlist and instructor access
 
 Set **Automatically offer open seats** on a class. Scheduled processing checks the original queue order and promotes the next eligible member. Valid passes hold the seat and paid bookings receive a payment window.
 
-Use **Team access** to invite an instructor, then link the account to an instructor record. The instructor can open assigned sessions, see the roster and check in attendees. Moving or canceling an occurrence updates the relevant enrollments and queues a message to the affected roster.
+Use **Team access** to invite an instructor, then link the account to an instructor record. The instructor can open assigned sessions, see the roster and check in attendees. Changing a class’s time, instructor, or room, or canceling it, updates that occurrence and queues one email for each affected registration with an email address. The editor previews the affected roster before save. **Activity** shows the notice count so staff can follow up with the rest of the roster.
 
 ## Timetable, front desk and members
 
@@ -109,7 +109,7 @@ From a member record, open **Member history** to see upcoming and prior visits, 
 
 On a pending recurring pass, a manager can record a cash, check or bank receipt and enter the period it covers. Renew a cash-funded pass from **Customer tools**. Each renewal has its own term and receipt. Class credit redemption checks the term dates.
 
-Use **Import studio records** to preview a file exported from Mindbody, Momence or Walla. Review the member and pass rows, credit balances and source provenance. Imported waiver flags remain reference information. A signature taken in the app keeps its own evidence.
+Use **Import studio records** to preview a file exported from Mindbody, Momence or Walla. Review the pricing, member and pass rows, credit balances and source provenance. Imported waiver flags remain reference information. A signature taken in the app keeps its own evidence.
 
 Use **Reports** to see booked seats, attendance, returning members, class receipts and other payments. Filter by date, location, instructor or class style and download the detail as CSV. The retention rate compares the selected date range with the immediately preceding range of the same length.
 
@@ -130,3 +130,19 @@ Use **Reports** to see booked seats, attendance, returning members, class receip
 ### Operations report
 
 ![The workspace shows dated metrics and the records included in the CSV export.](screenshots/operations-report.png)
+
+### Waiver coverage across visits
+
+![The repeat-class roster recognizes a current waiver signed on a prior visit.](screenshots/repeat-waiver-roster.png)
+
+![The member’s history shows the signer and signature date alongside visit and account details.](screenshots/member-waiver-history.png)
+
+### Class changes and notices
+
+![The class activity log confirms a notice was queued after an instructor change.](screenshots/class-roster-notice.png)
+
+### Review a pricing-only export
+
+![An operator previews a Walla pricing CSV before importing it.](screenshots/studio-pricing-import.png)
+
+For Mindbody, export the detailed Visits Remaining report when you need member emails and remaining visit counts. Save spreadsheet exports as CSV. Walla documents separate contact and plan reports. For Momence, use the fields from the selected customer or membership report. Pricing files need a plan name and USD price. For a file variant with other headers, match the columns to Member Email, Plan Name, Remaining Credits, or Plan Price as appropriate. [Mindbody report](https://support.mindbodyonline.com/s/article/203256803-Visits-Remaining-report?language=en_US) · [Walla exports](https://support.hellowalla.com/walla-export-capabilities-reports-and-other-downloadable-data-by-product-area-walla-support-center) · [Momence reports](https://help.momence.com/en/articles/12030052-reports-analytics-faqs)

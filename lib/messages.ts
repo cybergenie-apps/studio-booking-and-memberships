@@ -94,7 +94,8 @@ async function deliver(job:MessageRow) {
     if (!key || !from) throw new AppError("Configure Resend before sending email.",503,"CONFIG");
     const response = await fetch("https://api.resend.com/emails",{
       method:"POST",headers:{"Authorization":"Bearer "+key,"Content-Type":"application/json","Idempotency-Key":job.id},
-      body:JSON.stringify({from,to:[job.recipient],subject:job.subject,text:job.body}),
+      body:JSON.stringify({from,to:[job.recipient],subject:job.subject,text:job.studio_portal_token
+        ? job.body+"\n\nView your booking: "+appOrigin()+"/portal/"+job.studio_portal_token : job.body}),
       signal:AbortSignal.timeout(12000),
     });
     if (!response.ok) throw new AppError("Resend returned status " + response.status + ".",502,"PROVIDER");

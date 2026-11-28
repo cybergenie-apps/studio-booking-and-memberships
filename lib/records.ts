@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { studioWaiver } from "./studio-waivers";
+import { studioEnrollmentWaivers,studioWaiver } from "./studio-waivers";
 import { definition as appDefinition } from "./definition";
 import { admin, first, must, type AdminClient } from "./database";
 import type { AppDefinition, AppRecord, Entity, FieldValue, Profile, RecordData, RecordDraft } from "./model";
@@ -340,14 +340,12 @@ export async function listWorkspace(profile: Profile) {
     const contacts=[...new Set(enrollments.flatMap(row=>row.customer_id?[row.customer_id]:[]))];
     const [people,signatures]=await Promise.all([
       contacts.length?db.from("app_records").select("id,title").eq("kind","customer").in("id",contacts).limit(1000).then(must):[],
-      enrollments.length?db.from("app_studio_waivers").select("enrollment_id")
-        .in("enrollment_id",enrollments.map(row=>row.id)).limit(1000).then(must):[],
+      studioEnrollmentWaivers(db,enrollments.map(row=>row.id)),
     ]);
     const names=new Map((people??[]).map(row=>[row.id,row.title]));
-    const signed=new Set((signatures??[]).map(row=>row.enrollment_id));
     for(const row of enrollments) {
       row.data.attendee_name=names.get(row.customer_id??"")??null;
-      row.data.attendee_waiver=signed.has(row.id)?"signed":row.data.waiver_required?"required":null;
+      row.data.attendee_waiver=signatures.has(row.id)?"signed":row.data.waiver_revision?"required":null;
     }
   }
   return rows.map((row) => visibleRecord(profile,row));

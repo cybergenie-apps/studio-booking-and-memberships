@@ -130,6 +130,7 @@ create table public.app_messages (
   provider_id text,
   last_error text,
   dedup_key text unique,
+  studio_portal_token text,
   attempts integer not null default 0,
   created_at timestamptz not null default now()
 );
@@ -301,7 +302,8 @@ begin
 
   if saved.kind='session' and previous.id is not null and
     (saved.starts_at is distinct from previous.starts_at or saved.ends_at is distinct from previous.ends_at or
-      saved.assignee_id is distinct from previous.assignee_id or saved.status='cancelled' and previous.status<>'cancelled') then
+      saved.assignee_id is distinct from previous.assignee_id or saved.data->>'instructor' is distinct from previous.data->>'instructor' or
+      saved.data->>'room' is distinct from previous.data->>'room' or saved.status='cancelled' and previous.status<>'cancelled') then
     if saved.status='cancelled' then
       update public.app_records set status='cancelled',hold_until=null,version=version+1,updated_at=now(),
         data=data || jsonb_build_object('cancelled_by_studio',saved.version)
@@ -316,6 +318,42 @@ begin
       update public.app_allocations set starts_at=saved.starts_at,ends_at=saved.ends_at where resource_id=rid
         and record_id in (select id from public.app_records where kind='enrollment' and parent_id=rid and status in ('reserved','payment_due'));
     end if;
+    with recipients as materialized (
+      select child.id as enrollment_id,contact.data->>'email' as email,
+        replace(gen_random_uuid()::text||gen_random_uuid()::text,'-','') as token
+      from public.app_records child
+      join public.app_records contact on contact.id=child.customer_id and contact.kind='customer'
+      where child.kind='enrollment' and child.parent_id=rid and nullif(contact.data->>'email','') is not null
+        and ((saved.status='cancelled' and child.data->>'cancelled_by_studio'=saved.version::text)
+          or (saved.status<>'cancelled' and child.status in ('reserved','payment_due','waitlisted')))
+    ), links as (
+      insert into public.app_portal_links(token_hash,record_id,expires_at)
+      select encode(sha256(convert_to(token,'UTF8')),'hex'),enrollment_id,now()+interval '30 days' from recipients
+      returning record_id
+    ), notices as (
+      insert into public.app_messages(record_id,channel,recipient,subject,body,dedup_key,studio_portal_token)
+      select recipient.enrollment_id,'email',recipient.email,
+        saved.title||case when saved.status='cancelled' then ' was canceled' else ' was updated' end,
+        case when saved.status='cancelled' then 'The studio canceled this class. Open your booking for details.'
+          else concat_ws(' ','The studio updated this class.',
+            case when saved.starts_at is distinct from previous.starts_at or saved.ends_at is distinct from previous.ends_at
+              then 'The class time changed.' end,
+            case when saved.data->>'instructor' is distinct from previous.data->>'instructor'
+              then coalesce((select 'Your instructor is now '||teacher.title||'.' from public.app_records teacher
+                  where teacher.id=(saved.data->>'instructor')::uuid),'The instructor assignment changed.') end,
+            case when saved.data->>'room' is distinct from previous.data->>'room'
+              then coalesce((select 'The class will meet in '||room.title||'.' from public.app_records room
+                  where room.id=(saved.data->>'room')::uuid),'The room assignment changed.') end,
+            'Open your booking for the latest details.') end,
+        'studio-session:'||saved.id||':'||saved.version||':'||recipient.enrollment_id,recipient.token
+      from recipients recipient join links on links.record_id=recipient.enrollment_id
+      on conflict(dedup_key) do nothing
+      returning id
+    )
+    insert into public.app_events(record_id,actor_id,type,detail)
+      select saved.id,p_actor,'class_roster_updated',jsonb_build_object('message',
+        count(*)||' registration notices queued. Check affected registrations to follow up with anyone without an email.')
+      from notices;
   end if;
   delete from public.app_allocations where record_id = rid;
   insert into public.app_allocations(record_id,resource_id,starts_at,ends_at,quantity,expires_at)
@@ -819,3 +857,15 @@ language sql stable set search_path=public,pg_catalog as $$
 $$;
 revoke all on function public.app_studio_attendance_cohorts(timestamptz,timestamptz,uuid,text) from public,anon,authenticated;
 grant execute on function public.app_studio_attendance_cohorts(timestamptz,timestamptz,uuid,text) to service_role;
+
+create function public.app_studio_waivers_for_enrollments(p_ids uuid[])
+returns table(enrollment_id uuid,signed_enrollment_id uuid,revision text,signed_name text,signed_at timestamptz)
+language sql stable set search_path=public,pg_catalog as $$
+  select enrollment.id,waiver.enrollment_id,waiver.revision,waiver.signed_name,waiver.signed_at
+  from public.app_records enrollment
+  join public.app_studio_waivers waiver on waiver.customer_id=enrollment.customer_id
+    and waiver.revision=enrollment.data->>'waiver_revision'
+  where enrollment.kind='enrollment' and enrollment.id=any(p_ids)
+$$;
+revoke all on function public.app_studio_waivers_for_enrollments(uuid[]) from public,anon,authenticated;
+grant execute on function public.app_studio_waivers_for_enrollments(uuid[]) to service_role;
