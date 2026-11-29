@@ -11,7 +11,7 @@ const paymentReport=true;
 export async function businessReport(profile:Profile,query:URLSearchParams) {
   assertOperator(profile);
   const params=parse(z.object({from:z.iso.date(),through:z.iso.date(),location:uuid.or(z.literal("")).default(""),
-    detail:z.string().max(180).default("")}),Object.fromEntries(query));
+    detail:z.string().max(180).default(""),sessionType:z.enum(["","Class","Appointment","Workshop"]).default("")}),Object.fromEntries(query));
   if(params.through<params.from || Date.parse(params.through)-Date.parse(params.from)>366*86400000)
     throw new AppError("Choose a range of up to 367 calendar days.");
   const date=new Intl.DateTimeFormat("sv-SE",{timeZone:defaultZone,dateStyle:"short"});
@@ -46,6 +46,15 @@ export async function businessReport(profile:Profile,query:URLSearchParams) {
     }
     for(const row of paymentRows) if(recordIndex.has(row.record_id)) balances.set(row.record_id,(balances.get(row.record_id)??0)+row.amount-row.refunded);
   }
+  if(params.sessionType) {
+    const missing=[...new Set([...recordIndex.values()].flatMap(row=>row.kind==="enrollment"&&row.parent_id
+      &&!recordIndex.has(row.parent_id)&&!settingsIndex.has(row.parent_id)?[row.parent_id]:[]))];
+    for(let index=0;index<missing.length;index+=125) {
+      let query=db.from("app_records").select("id,title,kind,data").eq("kind","session").in("id",missing.slice(index,index+125));
+      if(scope)query=query.eq("location_id",scope);
+      for(const row of must(await query)??[])settingsIndex.set(row.id,row);
+    }
+  }
   const rows:Row[]=[];
   const metrics:Metrics=[];
   const detail=params.detail.trim().toLowerCase();
@@ -55,6 +64,7 @@ export async function businessReport(profile:Profile,query:URLSearchParams) {
   const attendees=new Map<string,number>();
   for(const row of metricsSource) {
     const session=row.kind==="session"?row:recordIndex.get(row.parent_id??"")??settingsIndex.get(row.parent_id??"");
+    if(params.sessionType&&(!session||(stringValue(session.data.type)||"Class")!==params.sessionType))continue;
     const coach=settingsIndex.get(stringValue(session?.data.instructor))?.title||"";
     const style=stringValue(session?.data.style);
     if(!matches([coach,style]))continue;
@@ -75,7 +85,8 @@ export async function businessReport(profile:Profile,query:URLSearchParams) {
   }
   metrics.push({label:"Check-ins",value:attendance},{label:"Booked seats",value:holds},{label:"Seats offered",value:slots},
     {label:"Members who attended",value:attendees.size},{label:"Members with multiple visits",value:[...attendees.values()].filter(value=>value>1).length});
-  const cohorts=must(await db.rpc("app_studio_attendance_cohorts",{p_from:from,p_through:through,p_location:scope||null,p_detail:detail}))?.[0];
+  const cohorts=must(await db.rpc("app_studio_attendance_cohorts",{p_from:from,p_through:through,p_location:scope||null,
+    p_detail:detail,p_session_type:params.sessionType}))?.[0];
   if(cohorts) {
     metrics.push({label:"First visits in period",value:cohorts.first_visits},{label:"Attended the prior period",value:cohorts.previous_members},
       {label:"Returned from the prior period",value:cohorts.returning_members});

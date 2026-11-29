@@ -146,3 +146,21 @@ Use **Reports** to see booked seats, attendance, returning members, class receip
 ![An operator previews a Walla pricing CSV before importing it.](screenshots/studio-pricing-import.png)
 
 For Mindbody, export the detailed Visits Remaining report when you need member emails and remaining visit counts. Save spreadsheet exports as CSV. Walla documents separate contact and plan reports. For Momence, use the fields from the selected customer or membership report. Pricing files need a plan name and USD price. For a file variant with other headers, match the columns to Member Email, Plan Name, Remaining Credits, or Plan Price as appropriate. [Mindbody report](https://support.mindbodyonline.com/s/article/203256803-Visits-Remaining-report?language=en_US) · [Walla exports](https://support.hellowalla.com/walla-export-capabilities-reports-and-other-downloadable-data-by-product-area-walla-support-center) · [Momence reports](https://help.momence.com/en/articles/12030052-reports-analytics-faqs)
+
+### Open a new studio for bookings
+
+After the first owner signs in, open **Studio setup**. Review the location, publish an upcoming session, and verify the first booking in the roster. The checklist uses records in your workspace. Use the public timetable link to view the guest experience, and use the local demo to exercise a test booking.
+
+![The owner’s setup checklist links to the studio, class settings, and enrollments.](screenshots/studio-setup.png)
+
+### Review attendance progress
+
+Members can open **Attendance progress** on their Overview. Checked-in and completed visits contribute to the last 12 studio weeks. The current streak stays active until the current week ends. Expand **Visits by week** to see the underlying counts.
+
+![A member sees two visits and a two-week attendance streak.](screenshots/attendance-progress.png)
+
+### Review workshop history
+
+Choose **Workshop** under **Session type** in Reports to see historical workshop attendance, capacity, return visits, and receipts tied to the selected sessions. Download the CSV for the same selection. General pass and sale receipts appear in the unfiltered report.
+
+![The historical report shows attendance and available seats for workshops.](screenshots/workshop-history.png)

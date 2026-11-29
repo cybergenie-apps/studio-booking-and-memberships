@@ -42,6 +42,9 @@ export function BusinessReport({records,zone,onOpen}:{records:AppRecord[];zone:s
         <label className="field"><span>Location</span><select name="location"><option value="">All assigned locations</option>
           {records.filter(row=>row.kind==="location").map(row=><option key={row.id} value={row.id}>{row.title}</option>)}</select></label>
         <label className="field"><span>Instructor or class style</span><input name="detail" maxLength={180}/></label>
+        <label className="field"><span>Session type</span><select name="sessionType">
+          <option value="">All sessions</option><option>Class</option><option>Appointment</option><option>Workshop</option>
+        </select></label>
         <div className="actions"><button className="button primary" disabled={busy}>Run report</button>
           {report?<button type="button" className="button subtle" onClick={download}>Download CSV</button>:null}</div>
       </form>
