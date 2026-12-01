@@ -2,6 +2,30 @@
 
 Self-hostable classes, memberships, and front-desk tools for independent studios. Start with the synthetic demo in the [deployment guide](DEPLOY.md).
 
+## Contents
+
+- [Feature overview](#feature-overview)
+- [Daily work](#daily-work)
+- [Repeat a weekly class or appointment](#repeat-a-weekly-class-or-appointment)
+- [Workflow screenshots](#workflow-screenshots)
+- [Shared features](#shared-features)
+- [How to verify](#how-to-verify)
+- [Workflow references](#workflow-references)
+- [Rolling schedule rules](#rolling-schedule-rules)
+- [Members, waivers and cancellations](#members-waivers-and-cancellations)
+- [Website booking widget](#website-booking-widget)
+- [Import studio CSV files](#import-studio-csv-files)
+- [Automatic waitlist and instructor access](#automatic-waitlist-and-instructor-access)
+- [Timetable, front desk and members](#timetable-front-desk-and-members)
+- [Updated workflow screenshots](#updated-workflow-screenshots)
+- [Supported features](#supported-features)
+
+## Feature overview
+
+- **Publish a timetable**. Offer classes, workshops and appointments with room and instructor availability and recurring schedules.
+- **Run the front desk**. Manage reservations, waitlists, passes, waivers, attendance and customer notices.
+- **Sell and retain memberships**. Take drop-in payments, sell packs and recurring memberships, and review member retention and activity.
+
 ## Daily work
 
 - Publish classes, workshops, and appointments. Schedule rooms and instructors, limit capacity, keep attendance rosters, and check participants in.
@@ -71,9 +95,7 @@ The browser suite verifies a class waitlist and member credits, weekly schedule 
 
 ## Workflow references
 
-[Mindbody fitness](https://www.mindbodyonline.com/business/fitness) · [WellnessLiving plans](https://www.wellnessliving.com/pricing/) · [WellnessLiving membership settings](https://help.wellnessliving.com/en/articles/9558933-membership-settings) · [WellnessLiving class scheduling](https://help.wellnessliving.com/en/articles/10517864-schedule-a-class) · [Openfront Gym scheduling](https://docs.openship.org/docs/openfront/gym)
-
-The shared scope covers day-to-day first-party workflows. Vendor-operated marketplaces, live OTA and accounting sync, native mobile apps, payroll, and general-purpose website builders are separate products or integrations.
+See the [comparison with other tools](COMPARISON.md) for examples of where the workflows overlap.
 
 ## Rolling schedule rules
 
@@ -164,3 +186,12 @@ Members can open **Attendance progress** on their Overview. Checked-in and compl
 Choose **Workshop** under **Session type** in Reports to see historical workshop attendance, capacity, return visits, and receipts tied to the selected sessions. Download the CSV for the same selection. General pass and sale receipts appear in the unfiltered report.
 
 ![The historical report shows attendance and available seats for workshops.](screenshots/workshop-history.png)
+
+## Supported features
+
+- **Timetable and reservations**. Classes, workshops and appointments, room and instructor scheduling, public filters, website booking widgets, capacity and checkout holds, weekly copies and recurring rules with blackout dates, class change notices with roster preview.
+- **Waitlists and check-in**. Manual and automatic waitlist promotion, payment windows, valid-pass seat claims, staff and assigned instructor rosters, attendance and check-in, cancellations and credit restoration or retention based on policy.
+- **Member records and waivers**. Linked member accounts, upcoming and past visits, plan and credit history, versioned waivers and repeat-visit coverage, signature evidence and a 12-week attendance view with streaks.
+- **Billing and front-desk sales**. Drop-ins, class packs, pass credits, recurring card memberships, signed renewal and payment-failure events, Stripe Customer Portal, offline membership terms and renewals, itemized point-of-sale checkout with taxes.
+- **Setup and reporting**. Owner launch checklist, CSV preview for Mindbody, Momence and Walla catalog, member and pass data, source provenance, attendance and seat usage, repeat visits and date-based retention, workshop history, receipts and filtered CSV.
+- **Access and communication**. Private staff workspace and scoped locations and roles, invite-based Supabase email or optional Google sign-in, responsive pages, expiring customer links, activity logs, private attachments, record-level access, Resend email, consent-based two-way Twilio SMS with delivery status and STOP/START, optional forwarding to a business phone, mapped CSV previews and exports, and local provider simulation.
