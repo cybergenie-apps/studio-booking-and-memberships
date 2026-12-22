@@ -8,15 +8,15 @@ import { importStudioMembers } from "@/lib/studio-import";
 import { memberLink } from "@/lib/member-access";
 import { offlinePayment, reverseOfflinePayment } from "@/lib/offline-payments";
 import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
-import { actor, appResponse, authClient, jsonBody, route, sameOrigin } from "@/lib/http";
-import { portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
+import { actor, appResponse, authClient, jsonBody, optionalActor, route, sameOrigin } from "@/lib/http";
+import { intakeSourceBucket, portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
 import { handleTwilioSms, handleTwilioStatus, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
 import { handleTwilioVoice } from "@/lib/twilio";
 import { paymentPurposes, type Profile } from "@/lib/model";
 import { exportRecords, fileDownload, importRecords, inviteTeam, processScheduledRecords, publishUpdates,
   recordDetails, shareRecord, teamDirectory, uploadFile } from "@/lib/operations";
 import { beginCheckout, completeDemoPayment, handleStripeWebhook, manageSubscription, refundPayment } from "@/lib/payments";
-import { assertOperator, defaultZone, listWorkspace, recordById, saveRecord, visibleRecord } from "@/lib/records";
+import { assertManager, assertOperator, defaultZone, definition, listWorkspace, recordById, saveRecord, visibleRecord } from "@/lib/records";
 import { AppError, draftSchema, intakeSchema, parse, uuid } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
@@ -46,7 +46,7 @@ async function handleGet(request:Request, path:string[]) {
       return appResponse(await publicCatalog());
     case "portal": {
       const db = admin();
-      return appResponse(await portalView(db,await portalRecord(db,readToken(url))));
+      return appResponse(await portalView(db,await portalRecord(db,readToken(url)),await optionalActor()));
     }
     case "record":
       return appResponse(await recordDetails(await actor(),parse(uuid,url.searchParams.get("id"))));
@@ -109,7 +109,7 @@ async function doAuth(input:unknown) {
 }
 
 async function permitCheckout(input:{id?:string;token?:string}):Promise<Profile|undefined> {
-  return input.token ? undefined : actor();
+  return input.token ? (await optionalActor() ?? undefined) : actor();
 }
 
 async function handlePost(request:Request, path:string[]) {
@@ -135,10 +135,12 @@ async function handlePost(request:Request, path:string[]) {
   if (action === "auth") return doAuth(input);
   if (action === "intake") {
     const data = parse(intakeSchema,input);
-    const saved = await submitIntake(data);
-    const row = await recordById(admin(),saved.id);
-    const notices = await Promise.allSettled([queueUpdate(row,"public-intake"),queueMaintenanceAlert(row)]);
-    if (notices.some((result)=>result.status==="rejected")) console.warn("Could not queue a public intake notification");
+    const saved = await submitIntake(data,await optionalActor(),intakeSourceBucket(request));
+    if (definition.slug!=="studio-booking") {
+      const row = await recordById(admin(),saved.id);
+      const notices = await Promise.allSettled([queueUpdate(row,"public-intake"),queueMaintenanceAlert(row)]);
+      if (notices.some((result)=>result.status==="rejected")) console.warn("Could not queue a public intake notification");
+    }
     return appResponse(saved,201);
   }
   if (action === "portal") {
@@ -147,7 +149,7 @@ async function handlePost(request:Request, path:string[]) {
     if (["accept","waiver"].includes(body.command) && (body.text.length < 2 || body.text.length > 120)) {
       throw new AppError("Enter your full name to sign.");
     }
-    return appResponse(await portalAction(body.token,body.command,body.text));
+    return appResponse(await portalAction(body.token,body.command,body.text,await optionalActor()));
   }
   if (action === "payments/start") {
     const body = parse(checkoutSchema,input);
@@ -186,6 +188,7 @@ async function handlePost(request:Request, path:string[]) {
       return appResponse(await shareRecord(profile,body.id));
     }
     case "message": {
+      assertOperator(profile);
       const body = parse(z.object({id:uuid,channel:z.enum(["sms","email"]),subject:z.string().trim().min(1).max(150),
         body:z.string().trim().min(1).max(3200),link:z.boolean().default(true),due:z.iso.datetime({offset:true}).optional()}),input);
       const row = await recordById(admin(),body.id);
@@ -203,6 +206,7 @@ async function handlePost(request:Request, path:string[]) {
     case "payments/offline": return appResponse(await offlinePayment(input,profile),201);
     case "payments/offline/reverse": return appResponse(await reverseOfflinePayment(input,profile));
     case "payments/refund": {
+      assertManager(profile);
       const body = parse(z.object({id:uuid,payment:uuid,amount:z.number().int().positive().optional()}),input);
       return appResponse(await refundPayment(await recordById(admin(),body.id),body.payment,body.amount,profile));
     }

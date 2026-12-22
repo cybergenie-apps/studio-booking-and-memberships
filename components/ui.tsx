@@ -81,6 +81,7 @@ type FieldProps = {
   choices?:Choice[];
   timezone:string;
   prefix?:string;
+  disabled?:boolean;
 };
 
 type EditableLine = {description:string;quantity:number|string;price:string|number};
@@ -102,14 +103,14 @@ function LineItems({id,value,change}:{id:string;value:unknown;change:(value:unkn
   </div>;
 }
 
-export function FieldInput({field,value,change,records,people,choices,timezone,prefix="field"}:FieldProps) {
+export function FieldInput({field,value,change,records,people,choices,timezone,prefix="field",disabled}:FieldProps) {
   const id = prefix + "-" + field.key;
   const input = (typeof value === "string" || typeof value === "number") ? String(value) : "";
   const options = choices ?? (field.type === "person" ? (people ?? []).map((person) => ({id:person.id,title:person.name}))
     : (records ?? []).filter((row) => row.kind === field.target && !["archived","inactive"].includes(row.status))
       .map((row) => ({id:row.id,title:row.title})));
   if (field.type === "toggle") return <label className="toggle-line" htmlFor={id}>
-    <input id={id} type="checkbox" checked={value === true} onChange={(event) => change(event.target.checked)}/>
+    <input id={id} type="checkbox" checked={value === true} disabled={disabled} onChange={(event) => change(event.target.checked)}/>
     <span>{field.label}{field.hint ? <small>{field.hint}</small> : null}</span>
   </label>;
 

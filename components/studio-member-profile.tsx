@@ -34,7 +34,7 @@ export function StudioMemberProfile({id,records,zone,onOpen}:{
       </section>;
     })}
     <section className="pad-divider"><h3>Waiver history</h3>
-      {data.waiverHistory.map(item=><div className="feed-item" key={item.revision}>
+      {data.waiverHistory.map(item=><div className="feed-item" key={item.enrollmentId+item.revision+item.signedAt}>
         <strong>{item.signedBy}</strong><small>Signed {displayDate(item.signedAt,zone)} · Revision {item.revision.split(":").at(-1)}</small>
       </div>)}
       {!data.waiverHistory.length?<p className="empty-inline">No signatures on record.</p>:null}

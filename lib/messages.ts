@@ -1,10 +1,11 @@
 import { admin, appOrigin, integrationsMode, must } from "./database";
-import { newToken, tokenHash } from "./intake";
+import { issuePortalLink, newToken, tokenHash } from "./intake";
 import type { AppRecord, MessageRow, Profile } from "./model";
 import { labelFor, stringValue } from "./model";
 import { assertOperator, assertReader, definition, recordById } from "./records";
 import { isTwilioMessageSid, prepareTwilioSms, readTwilioWebhook, smsBodyLimit, submitTwilioSms, twilioInboundMessageTime, twilioXml, unconfirmedSmsNote } from "./twilio";
 import { AppError, e164, parse, uuid } from "./validation";
+import { hasSmsConsent } from "./sms-consent";
 
 export async function queueMessage(
   row: AppRecord,
@@ -23,7 +24,7 @@ export async function queueMessage(
   const recipient = input.channel === "email" ? email : phone;
   if (!recipient) throw new AppError("This contact has no " + (input.channel === "email" ? "email." : "mobile number."));
   if (input.channel === "sms") {
-    if (contact.data.sms_consent !== true) throw new AppError("Record the customer’s SMS opt-in first.",409,"CONSENT");
+    if (!hasSmsConsent(contact.data,phone)) throw new AppError("Confirm text permission for this mobile number first.",409,"CONSENT");
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",phone).eq("active",true).maybeSingle());
     if (blocked) throw new AppError("This number opted out of SMS.",409,"CONSENT");
   }
@@ -37,14 +38,12 @@ export async function queueMessage(
     }
   }
   if (token) {
-    must(await db.from("app_portal_links").insert({
-      token_hash: tokenHash(token),
-      record_id: row.id,
-      expires_at: new Date(Date.now() + 30 * 86400000).toISOString(),
-    }));
+    await issuePortalLink(db,row,token,new Date(Date.now()+30*86400000).toISOString(),"notice");
   }
   const fields = {record_id:row.id,channel:input.channel,recipient,subject:input.subject,body:body.slice(0,4000),
-    due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null};
+    due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null,
+    recipient_customer_id:row.customer_id,portal_token_hash:token?tokenHash(token):null,
+    sms_consent_at:input.channel==="sms"?contact.data.sms_consent_at:null};
   if (input.dedup) must(await db.from("app_messages").upsert(fields,{onConflict:"dedup_key",ignoreDuplicates:true}));
   else must(await db.from("app_messages").insert(fields));
   return {status:"queued"};
@@ -91,11 +90,25 @@ type Delivery = {
 
 async function deliver(job: MessageRow): Promise<Delivery | null> {
   const db = admin();
+  let contact:AppRecord|null=null;
+  if (job.recipient_customer_id || job.channel==="sms" || job.portal_token_hash || job.studio_portal_token) {
+    const record=await recordById(db,job.record_id);
+    if (!record.customer_id || job.recipient_customer_id && job.recipient_customer_id!==record.customer_id) {
+      return {status:"suppressed",id:null};
+    }
+    contact=await recordById(db,record.customer_id);
+    const recipient=job.channel==="email"?stringValue(contact.data.email).trim().toLowerCase():e164(stringValue(contact.data.phone));
+    if (!recipient || recipient!==job.recipient.toLowerCase()) return {status:"suppressed",id:null};
+    if (job.portal_token_hash) {
+      const result=must(await db.rpc("app_portal_record",{p_token_hash:job.portal_token_hash})) as AppRecord|AppRecord[]|null;
+      const linked=Array.isArray(result)?result[0]:result;
+      if (linked?.id!==record.id) return {status:"suppressed",id:null};
+    }
+  }
   if (job.channel === "sms") {
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",job.recipient).eq("active",true).maybeSingle());
-    const record = await recordById(db,job.record_id);
-    const contact = record.customer_id && await recordById(db,record.customer_id);
-    if (blocked || !contact || contact.data.sms_consent !== true || e164(stringValue(contact.data.phone)) !== job.recipient) {
+    if (blocked || !contact || !hasSmsConsent(contact.data,job.recipient) || !job.sms_consent_at ||
+      Date.parse(job.sms_consent_at)!==Date.parse(stringValue(contact.data.sms_consent_at))) {
       return {status:"suppressed",id:null};
     }
   }
@@ -109,7 +122,7 @@ async function deliver(job: MessageRow): Promise<Delivery | null> {
     const response = await fetch("https://api.resend.com/emails",{
       method:"POST",headers:{"Authorization":"Bearer "+key,"Content-Type":"application/json","Idempotency-Key":job.id},
       body:JSON.stringify({from,to:[job.recipient],subject:job.subject,text:job.studio_portal_token
-        ? job.body+"\n\nView your booking: "+appOrigin()+"/portal/"+job.studio_portal_token : job.body}),
+        ? job.body+"\n\nView and manage this item: "+appOrigin()+"/portal/"+job.studio_portal_token : job.body}),
       signal:AbortSignal.timeout(12000),
     });
     if (!response.ok) throw new AppError("Resend returned status " + response.status + ".",502,"PROVIDER");

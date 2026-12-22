@@ -113,6 +113,9 @@ export function PublicPortal({token}:{token:string}) {
         {record.kind==="enrollment" && record.data.waiver_text ? <section className="pad-divider">
           <h2>Class waiver</h2><p className="preserve-text">{String(record.data.waiver_text)}</p>
           {record.data.waiver_name ? <p className="notice">Waiver signed by {String(record.data.waiver_name)}.</p>:null}
+          {record.canWaive ? <p className="muted">{record.data.waiver_scope==="member"
+            ? "Your member signature can cover later visits with these same terms."
+            : "This signature covers this visit. Sign in to your linked member account for repeat-visit coverage."}</p>:null}
         </section>:null}
         {record.status === "waitlisted" ? <p className="notice">You’re on the waitlist. The studio can move you into a spot when one opens.</p>:null}
       </article>
@@ -124,11 +127,14 @@ export function PublicPortal({token}:{token:string}) {
         {record.canMessage ? <button className="button subtle" onClick={() => {setCommand("message");setFormText("");}}>
           {record.kind === "reservation" ? "Request a change" : "Send an update"}</button> : null}
         {record.canCancel ? <button className="button subtle" onClick={() => {setCommand("cancel");setFormText("");}}>Cancel request</button> : null}
-        {record.kind === "pass" && record.data.manual_period!==true && ["active","overdue","paused"].includes(record.status) && ["month","year"].includes(String(record.data.period)) ?
+        {record.canManageBilling ?
           <button className="button subtle" type="button" disabled={busy} onClick={openBilling}>Manage billing</button>:null}
         {record.kind === "pass" && record.status === "active" ? <Link className="button primary"
           href={"/request?mode=class&pass="+encodeURIComponent(token)}>Book with this pass</Link> : null}
       </div>
+      {record.kind==="pass" && !record.canManageBilling && record.data.manual_period!==true &&
+        ["active","overdue","paused"].includes(record.status) && ["month","year"].includes(String(record.data.period)) ?
+        <p className="muted">Sign in with the account used for online checkout, or contact the studio for billing assistance.</p>:null}
       {checkout ? <div className="panel pad panel-gap">
         <h2>Local test checkout</h2><p>Amount {Money(checkout.amount)}. This simulates a signed Stripe event.</p>
         <button className="button primary" type="button" disabled={busy} onClick={completePayment}>Complete test payment</button>

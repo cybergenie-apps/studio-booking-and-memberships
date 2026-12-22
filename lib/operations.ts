@@ -19,16 +19,19 @@ export async function recordDetails(profile:Profile,id:string) {
   const db = admin();
   const row = await recordById(db,id);
   assertReader(profile,row);
-  const files = must(await db.from("app_files").select("id,filename,mime,created_at")
+  if (profile.role === "customer") return {view:await portalView(db,row,profile),files:[],events:[],messages:[],payments:[]};
+  const files = profile.role==="instructor"?[]:must(await db.from("app_files").select("id,filename,mime,created_at")
     .eq("record_id",id).order("created_at",{ascending:false}).limit(30)) as FileRow[];
-  if (profile.role === "customer") return {view:await portalView(db,row),files:[],events:[],messages:[],payments:[]};
   let eventQuery = db.from("app_events").select("id,actor_id,type,detail,created_at").eq("record_id",id);
   if (profile.role === "vendor" || profile.role==="instructor") eventQuery = eventQuery.in("type",["created","status_changed","updated"]);
   const events = must(await eventQuery.order("id",{ascending:false}).limit(30)) as EventRow[];
-  if (profile.role === "vendor" || profile.role==="instructor") return {files,events,messages:[],payments:[]};
+  if (profile.role==="instructor") return {files,events:events.map(event=>({...event,
+    detail:{from:event.detail.from,to:event.detail.to}})),messages:[],payments:[]};
+  if (profile.role === "vendor") return {files,events,messages:[],payments:[]};
   const [messageResult,paymentResult,creditResult] = await Promise.all([
     db.from("app_messages").select("*").eq("record_id",id).order("created_at",{ascending:false}).limit(20),
-    db.from("app_payments").select("*").eq("record_id",id).order("created_at",{ascending:false}).limit(20),
+    db.from("app_payments").select("id,record_id,purpose,amount,currency,status,target_status,period,tender,reference,recorded_by,provider_checkout,provider_intent,provider_subscription,refunded,paid_at,created_at")
+      .eq("record_id",id).order("created_at",{ascending:false}).limit(20),
     db.from("app_credit_uses").select("pass_id").eq("pass_id",id).eq("cycle",row.data.credit_cycle ?? 0),
   ]);
   return {files,events,messages:must(messageResult) as MessageRow[],
@@ -81,7 +84,7 @@ export async function uploadFile(file:File,id:string|undefined,profile:Profile|u
       throw new AppError("This request is closed to photo uploads.",403);
     }
   } else {
-    if (!id || !profile || profile.role === "customer") throw new AppError("You do not have upload access.",403);
+    if (!id || !profile || (!isOperator(profile) && profile.role!=="vendor")) throw new AppError("You do not have upload access.",403);
     row = await recordById(db,id);
     assertReader(profile,row);
   }
@@ -99,11 +102,17 @@ export async function uploadFile(file:File,id:string|undefined,profile:Profile|u
 }
 
 export async function fileDownload(profile:Profile,id:string) {
+  if (!isOperator(profile) && profile.role!=="vendor") throw new AppError("File not found.",404,"NOT_FOUND");
   const db = admin();
   const file = must(await db.from("app_files").select("record_id,path,filename").eq("id",id).maybeSingle()) as
     {record_id:string;path:string;filename:string}|null;
-  if (!file || profile.role === "customer") throw new AppError("File not found.",404);
-  assertReader(profile,await recordById(db,file.record_id));
+  if (!file) throw new AppError("File not found.",404,"NOT_FOUND");
+  try {
+    assertReader(profile,await recordById(db,file.record_id));
+  } catch(error) {
+    if(error instanceof AppError && error.status===404) throw new AppError("File not found.",404,"NOT_FOUND");
+    throw error;
+  }
   const {signedUrl} = first(must(await db.storage.from("app-files").createSignedUrl(file.path,90,{download:file.filename})));
   return signedUrl;
 }
@@ -163,7 +172,10 @@ export async function importRecords(kind:string,source:string,preview:boolean,pr
 
 export async function processScheduledRecords() {
   const db = admin();
+  const reconciled=must(await db.rpc("app_reconcile_stripe_pending",{p_limit:25}));
   const now = new Date();
+  must(await db.from("app_intake").update({source_bucket:null}).not("source_bucket","is",null)
+    .lte("created_at",new Date(now.getTime()-15*60000).toISOString()));
   const today = now.toISOString().slice(0,10);
   const expired = must(await db.from("app_records").select("*").lte("hold_until",now.toISOString()).limit(25)) as AppRecord[];
   for (const row of expired) {
@@ -218,7 +230,7 @@ export async function processScheduledRecords() {
         body:"A balance is due on "+row.title+".",link:true,dedup:"invoice:"+row.id+":"+today});
     }
   }
-  return {expired:expired.length,occurrences:await processRollingSchedules(),promoted:await promoteStudioWaitlist()};
+  return {expired:expired.length,occurrences:await processRollingSchedules(),promoted:await promoteStudioWaitlist(),reconciled};
 }
 
 export async function publishUpdates(row:AppRecord,previous:AppRecord|undefined) {

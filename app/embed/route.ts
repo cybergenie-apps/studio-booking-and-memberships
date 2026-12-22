@@ -18,14 +18,18 @@ function framingOrigins(value:unknown) {
   }))];
 }
 
+const embedHeaders = {"Cache-Control":"no-store","X-Robots-Tag":"noindex, nofollow",
+  "X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"};
+
 export async function GET(request:Request) {
   const url=new URL(request.url);
   const id=uuid.safeParse(url.searchParams.get("location"));
-  if (!id.success) return new Response("Choose a location for this booking widget.",{status:400});
+  const unframed={...embedHeaders,"Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'"};
+  if (!id.success) return new Response("Choose a location for this booking widget.",{status:400,headers:unframed});
   const db=admin();
   const location=must(await db.from("app_records").select("title,data").eq("kind","location").eq("status","active")
     .eq("id",id.data).maybeSingle());
-  if (!location) return new Response("This booking widget is unavailable.",{status:404});
+  if (!location) return new Response("This booking widget is unavailable.",{status:404,headers:unframed});
   const [catalog,published]=await Promise.all([
     publicCatalog(),
     db.from("app_records").select("id").eq("location_id",id.data).eq("data->>public","true").limit(1000).then(must),
@@ -51,7 +55,6 @@ export async function GET(request:Request) {
     'a{font-weight:650;color:'+accent+'}a:focus-visible{outline:2px solid '+accent+';outline-offset:3px}</style>'+
     '<main><h1>'+html(location.title)+'</h1><ul>'+content+'</ul><a href="'+html(site+"/request") +
     '" target="_top">Open full booking page</a></main></html>',
-    {headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store",
-      "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors "+(origins.join(" ")||"'none'"),
-      "X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin"}});
+    {headers:{...embedHeaders,"Content-Type":"text/html; charset=utf-8",
+      "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors "+(origins.join(" ")||"'none'")}});
 }

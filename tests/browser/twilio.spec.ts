@@ -23,6 +23,21 @@ async function postTwilio(page: Page, path: string, values: Record<string, strin
   return page.request.post(path, { form, headers: { "X-Twilio-Signature": signature } });
 }
 
+async function signInOwner(page: Page) {
+  await page.goto("/sign-in");
+  await page.getByLabel("Email", { exact: true }).fill(fixture.ownerEmail);
+  await page.getByLabel("Password", { exact: true }).fill(fixture.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible({ timeout: 30000 });
+}
+
+async function changeContact(page: Page, id: string, values: Record<string,unknown>) {
+  const row = first(must(await demoDatabase().from("app_records").select("version,title").eq("id",id).single()));
+  const response = await page.request.post("/api/record",{data:{id,kind:"customer",title:row.title,version:row.version,data:values}});
+  expect(response.ok(),await response.text()).toBeTruthy();
+  return await response.json();
+}
+
 test("Twilio STOP blocks SMS and verified START preserves the app consent requirement", async ({ page }) => {
   const db = demoDatabase();
   const phone = "+14155550119";
@@ -47,30 +62,27 @@ test("Twilio STOP blocks SMS and verified START preserves the app consent requir
     expect(result.headers()["content-type"]).toContain("text/xml");
     expect(await result.text()).toContain("<Response/>");
   };
-  const contactConsent = (consent: boolean) => ({ phone, sms_consent: consent });
+  const contactConsent = (consent: boolean) => changeContact(page,customerId,{sms_consent:consent});
 
   try {
     must(await db.from("app_records").insert({ id:customerId,kind:"customer",title:"SMS consent test contact",
-      status:"active",data:contactConsent(true) }));
+      status:"active",data:{phone,sms_consent:false} }));
     must(await db.from("app_records").insert({ id:recordId,kind:sample.kind,title:"SMS consent test record",
       status:sample.status,customer_id:customerId,location_id:fixture.ids.site }));
+    await signInOwner(page);
+    await contactConsent(true);
     await receive(stop, "STOP", { OptOutType: "STOP" });
     const optOut = first(must(await db.from("app_sms_opt_out").select("active").eq("phone",phone).single()));
     expect(optOut.active).toBe(true);
 
-    await page.goto("/sign-in");
-    await page.getByLabel("Email", { exact: true }).fill(fixture.ownerEmail);
-    await page.getByLabel("Password", { exact: true }).fill(fixture.password);
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible({ timeout: 30000 });
     await expectBlocked();
     await receive(newSid("SM"), "START");
     await expectBlocked();
 
-    must(await db.from("app_records").update({ data:contactConsent(false) }).eq("id",customerId));
+    await contactConsent(false);
     await receive(start, "START", { OptOutType: "START" });
     await expectBlocked();
-    must(await db.from("app_records").update({ data:contactConsent(true) }).eq("id",customerId));
+    await contactConsent(true);
     const queued = await queueText();
     expect(queued.status(), await queued.text()).toBe(201);
 
@@ -86,6 +98,35 @@ test("Twilio STOP blocks SMS and verified START preserves the app consent requir
     must(await db.from("app_records").delete().eq("id",customerId));
     must(await db.from("app_sms_opt_out").delete().eq("phone",phone));
     must(await db.from("app_provider_events").delete().eq("provider","twilio_sms_consent").in("id",[stop,start,nextStop]));
+  }
+});
+
+test("changing a contact number requires fresh permission before texting", async ({page}) => {
+  const db=demoDatabase();
+  const customerId=randomUUID(), recordId=randomUUID();
+  const phone="+14155550120", nextPhone="+14155550121";
+  const queue=()=>page.request.post("/api/message",{data:{id:recordId,channel:"sms",subject:"Synthetic update",body:"Test only."}});
+  try {
+    must(await db.from("app_records").insert({id:customerId,kind:"customer",title:"Number change fixture",status:"active",data:{phone}}));
+    must(await db.from("app_records").insert({id:recordId,kind:"sale",title:"Number change fixture",status:"open",customer_id:customerId}));
+    await signInOwner(page);
+    const confirmed=await changeContact(page,customerId,{sms_consent:true});
+    expect(confirmed.data).toMatchObject({sms_consent:true,sms_consent_phone:phone,sms_consent_source:"staff"});
+    expect(confirmed.data.sms_consent_at).toBeTruthy();
+    expect((await queue()).status()).toBe(201);
+    const changed=await changeContact(page,customerId,{phone:nextPhone,sms_consent:true});
+    expect(changed.data).toMatchObject({sms_consent:false,sms_consent_review_required:true});
+    expect((await queue()).status()).toBe(409);
+    const fresh=await changeContact(page,customerId,{sms_consent:true});
+    expect(fresh.data).toMatchObject({sms_consent:true,sms_consent_phone:nextPhone,sms_consent_review_required:false});
+    expect((await queue()).status()).toBe(201);
+    await processMessages();
+    const jobs=must(await db.from("app_messages").select("recipient,status").eq("record_id",recordId));
+    expect(jobs).toEqual(expect.arrayContaining([{recipient:phone,status:"suppressed"},{recipient:nextPhone,status:"simulated"}]));
+  } finally {
+    must(await db.from("app_messages").delete().eq("record_id",recordId));
+    must(await db.from("app_records").delete().eq("id",recordId));
+    must(await db.from("app_records").delete().eq("id",customerId));
   }
 });
 

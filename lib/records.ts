@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { studioEnrollmentWaivers,studioWaiver } from "./studio-waivers";
+import { studioEnrollmentWaivers } from "./studio-waivers";
 import { definition as appDefinition } from "./definition";
 import { admin, first, must, type AdminClient } from "./database";
 import type { AppDefinition, AppRecord, Entity, FieldValue, Profile, RecordData, RecordDraft } from "./model";
 import { allowedStates, canView, closedStates, isOperator, numberValue, stringValue, valueArray } from "./model";
 import { AppError, assertZone, fieldToDraft, normalizeDraft, parse, totalAmount, uuid } from "./validation";
+import { prepareSmsContact } from "./sms-consent";
 
 export const definition: AppDefinition = appDefinition;
 const entities = new Map(definition.entities.map((entity) => [entity.key, entity]));
@@ -125,12 +126,12 @@ export async function prepareRecord(
   profile?: Profile,
 ): Promise<Prepared> {
   const entity = entityFor(draft.kind);
+  if (profile && previous) assertReader(profile,previous);
   const status = draft.status ?? previous?.status ?? entity.states[0];
   if (!entity.states.includes(status) || (previous && !allowedStates(entity,previous.status).includes(status))) {
     throw new AppError("This status change is not available.",409,"STATUS");
   }
   if (profile) {
-    if (previous) assertReader(profile,previous);
     if (profile.role==="instructor") {
       if (!previous || previous.kind!=="enrollment" || previous.assignee_id!==profile.id || status!=="checked_in" ||
         Object.keys(draft.data??{}).length>0 || draft.title!==previous.title) {
@@ -156,6 +157,7 @@ export async function prepareRecord(
   }
   const zone = await timezoneFor(db,entity,input,previous);
   const data = normalizeDraft(entity,input,zone,previous);
+  if (entity.key === "customer") prepareSmsContact(data,input,previous,profile);
   if (entity.key === "coupon" && data.code) data.code = stringValue(data.code).trim().toUpperCase();
   if (entity.key==="schedule_rule" && stringValue(data.blackouts).split(/\s+/).filter(Boolean)
     .some(day => !/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)) ||
@@ -187,6 +189,12 @@ export async function prepareRecord(
     if (zone === defaultZone && occurrence?.data.timezone) data.timezone = occurrence.data.timezone;
   }
   if (customer && entity.fields.some((field) => field.key === "customer")) data.customer = customer;
+  if (entity.key==="enrollment" && data.pass && ["payment_due","reserved","waitlisted","checked_in","completed"].includes(status)) {
+    const pass=references.get(stringValue(data.pass));
+    if (!customer || pass?.customer_id!==customer) throw new AppError("Select the member who owns this pass.",409,"CREDIT");
+    if (status==="payment_due") throw new AppError("Reserve the spot using the selected pass.",409,"CREDIT");
+    data.amount=0;
+  }
 
   const instructor=entity.key==="session"?references.get(stringValue(data.instructor)):undefined;
   const assignee = (entity.key==="session"?instructor?.assignee_id:occurrence?.assignee_id) ?? referenceId(data.assignee);
@@ -209,9 +217,14 @@ export async function prepareRecord(
   }
   if (previous?.status !== status && ["closed","completed","complete"].includes(status)) data.completed_at = new Date().toISOString();
 
-  if (entity.key==="enrollment" && occurrence && !previous) {
+  if (entity.key==="enrollment" && profile && isOperator(profile) && (!previous || previous.customer_id!==customer)) {
+    data.member_association_verified=!!customer;
+  }
+  if (entity.key==="enrollment" && occurrence && (!previous || previous.parent_id!==occurrence.id)) {
     data.cancel_hours = numberValue(occurrence.data.cancel_hours);
     data.keep_late_credit = occurrence.data.keep_late_credit===true;
+    delete data.waiver_revision;
+    delete data.waiver_text;
     const id = stringValue(occurrence.data.waiver);
     if (id) {
       const waiver = await recordById(db,id);
@@ -220,9 +233,6 @@ export async function prepareRecord(
         data.waiver_text = stringValue(waiver.data.body);
       }
     }
-  }
-  if (previous?.kind==="enrollment" && status==="checked_in" && data.waiver_revision && !(await studioWaiver(db,previous))) {
-    throw new AppError("A signed waiver is required before check-in.",409,"WAIVER");
   }
   const start = occurrence?.starts_at ?? (stringValue(data.starts_at) || null);
   const end = occurrence?.ends_at ?? (stringValue(data.ends_at) || null);
@@ -292,21 +302,23 @@ export async function prepareRecord(
       customer_id:customer,location_id:location,parent_id:parentId,assignee_id:assignee,
       starts_at:start,ends_at:end,hold_until:holdUntil,amount_cents:amount,version:draft.version ?? (previous?.version ?? 0),
     },
-    resources,quantity:qty,credit:entity.key === "enrollment" && reserves && customer && data.pass
+    resources,quantity:qty,credit:entity.key === "enrollment" && reserves && data.pass
       ? referenceId(data.pass) : null,
   };
 }
 
-export async function writePrepared(db: AdminClient, prepared: Prepared, profile?: Profile, event: RecordData = {}) {
-  return first(must(await db.rpc("app_save_record",{
-    p_actor:profile?.id ?? null,p_row:prepared.row,p_resources:prepared.resources,
-    p_quantity:prepared.quantity,p_credit:prepared.credit,p_event:event,
-  })) as AppRecord | AppRecord[]);
+export async function writePrepared(db: AdminClient, prepared: Prepared, profile?: Profile, event: RecordData = {},
+  portal?:{record:string;hash:string}) {
+  const args={p_row:prepared.row,p_resources:prepared.resources,p_quantity:prepared.quantity,p_credit:prepared.credit,p_event:event};
+  const saved=portal?await db.rpc("app_save_portal_record",{...args,p_record:portal.record,p_token_hash:portal.hash}):
+    await db.rpc("app_save_record",{...args,p_actor:profile?.id??null});
+  return first(must(saved) as AppRecord | AppRecord[]);
 }
 
 export async function saveRecord(draft: RecordDraft, profile: Profile) {
   const db = admin();
   const previous = draft.id ? await recordById(db,draft.id) : undefined;
+  if (previous) assertReader(profile,previous);
   if (previous && previous.kind !== draft.kind) throw new AppError("This record type cannot change.");
   if (previous && draft.version === undefined) throw new AppError("Refresh this record before changing it.",409,"STALE");
   const prepared = await prepareRecord(db,draft,previous,profile);

@@ -11,6 +11,10 @@ const config: NextConfig = {
           { key: "Referrer-Policy", value: "no-referrer" },
         ],
       },
+      ...["/api/:path*","/auth/callback","/embed"].map(source=>({source,headers:[
+        {key:"Cache-Control",value:"no-store"},
+        {key:"X-Robots-Tag",value:"noindex, nofollow"},
+      ]})),
     ];
   },
 };

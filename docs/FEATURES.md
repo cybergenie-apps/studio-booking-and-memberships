@@ -30,6 +30,7 @@ Self-hostable classes, memberships, and front-desk tools for independent studios
 
 - Publish classes, workshops, and appointments. Schedule rooms and instructors, limit capacity, keep attendance rosters, and check participants in.
 - Offer drop-in checkout, one-time class packs, and recurring memberships. Use an active pass to book within its credit balance. Track cancellations, expired holds, pass standing, and signed renewal and failed-payment events.
+- When staff reserve a visit using a pass, select the member first and choose one of that member's active passes. The reservation records the matching credit use.
 - Allow guests to join a full class's waitlist, then fill an open seat and allocate membership credit. Use customer links and reminders for bookings and passes.
 - Record front-desk sales through hosted checkout, including line items and tax adjustments. Review attendance and payment totals and export records.
 
@@ -57,7 +58,7 @@ Clients choose a class or appointment and can opt into the waitlist.
 
 ### Activate a membership
 
-After checkout, the member can use the pass to book from their portal.
+Published plans show their price, billing cadence and class credits or unlimited access. After checkout, the member can use the pass to book from their portal.
 
 ![Active studio membership in the customer portal with a link to book using the pass](screenshots/active-membership.png)
 
@@ -82,7 +83,7 @@ Studio staff can see which dates were created and which ones need a schedule cha
 ## Shared features
 
 - Private staff workspace, date and location controls, scoped access, responsive forms, and a printable view where an operational document is useful.
-- Public request and customer pages use access scoped to the current record. Operator staff can share an expiring link. Use the Activity tab for updates and attachments, and Customer tools for payments or queued messages where applicable.
+- Public request and customer pages use access scoped to the current record and contact. Operator staff can share expiring links and reissue them after contact changes. Use the Activity tab for updates and authorized attachments, and Customer tools for payments or queued messages where applicable.
 - CSV export for each record type, CSV preview and import, and repeatable imports using an optional `import_key`. Imports are limited to 100 rows per batch and save valid rows independently.
 - Operational reporting summarizes the most recent 1,000 records visible to the current workspace. Full CSV export per record type supports up to 10,000 records. Payments are in USD with operator-entered fees and taxes.
 - Google sign-in per installation with Supabase email fallback. A verified Resend sender enables live email. Twilio supports consent-based SMS, delivery updates, replies on existing records, and STOP and START handling with Advanced Opt-Out. The same business number can forward incoming calls to a configured phone. Use [setup](DEPLOY.md) to see each provider's steps.
@@ -105,7 +106,9 @@ Open **Schedule rules** and choose an existing class. Set the publication horizo
 
 Invite a member account linked to the studio contact. After sign-in, the member sees upcoming visits, visit history, memberships and remaining pack credits. Selecting a record opens its private customer controls.
 
-In **Waivers**, publish the terms and select the waiver on a class. The booking page preserves the terms version. A member can sign from the booking link, and the same revision covers later visits. The class roster and member history use the same signature by member and waiver revision. A new revision requires a fresh signature for new bookings. Staff can review the signed date and signer in **Waiver history**.
+In **Waivers**, publish the terms and select the waiver on a class. The booking page preserves the terms version. A guest can sign for the current visit. A member who signs while signed in to their linked member account can reuse that signature for later verified visits using the same revision. A new revision requires a fresh signature for new bookings. Staff can review the signed date and signer in **Waiver history**.
+
+Guest bookings use a separate contact unless the guest is signed in to their linked account or is redeeming a linked pass. Invite the correct contact when offering a member account. Attendance for a class with a required waiver needs applicable signature evidence.
 
 Set **Early cancellation hours** and optionally **Keep the credit on a late cancel** on a class. The policy is recorded with the enrollment. On-time cancellations release the seat and any reserved credit. A configured late cancellation releases the seat and retains the credit used for the booking.
 
@@ -121,7 +124,7 @@ Open **Import studio records**, choose Mindbody, Momence or Walla, and upload an
 
 Set **Automatically offer open seats** on a class. Scheduled processing checks the original queue order and promotes the next eligible member. Valid passes hold the seat and paid bookings receive a payment window.
 
-Use **Team access** to invite an instructor, then link the account to an instructor record. The instructor can open assigned sessions, see the roster and check in attendees. Changing a class’s time, instructor, or room, or canceling it, updates that occurrence and queues one email for each affected registration with an email address. The editor previews the affected roster before save. **Activity** shows the notice count so staff can follow up with the rest of the roster.
+Use **Team access** to invite an instructor, then link the account to an instructor record. The instructor can open assigned sessions, see the roster and check in attendees. Changing a future class’s time, instructor, or room, or canceling it, updates that occurrence and queues one email for each affected registration with an email address. A booked class can move to an available time at its current studio. Resolve the roster before moving it to another studio, and keep the original schedule for recorded attendance. The editor previews the affected roster before save. **Activity** shows the notice count so staff can follow up with the rest of the roster.
 
 ## Timetable, front desk and members
 

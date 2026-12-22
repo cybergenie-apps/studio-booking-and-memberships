@@ -8,7 +8,7 @@ import { weeklySlots } from "../../lib/weekly-sessions";
 
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
   ids:Record<string,string>;vendor:string;ownerEmail:string;vendorEmail:string;guestEmail:string;
-  otherEmail:string;password:string;unusedAt:string;unusedEnd:string;
+  otherEmail:string;scopedEmail:string;password:string;unusedAt:string;unusedEnd:string;
 };
 const zone = "America/Los_Angeles";
 const dialog = (page:Page) => page.getByRole("dialog");
@@ -414,6 +414,21 @@ testWithGuest("an assigned instructor can check in a named attendee and cannot o
   await signIn(guest,email);
   expect((await guest.request.get("/api/record?id="+fixture.ids.offer)).status()).toBe(404);
   expect((await guest.request.get("/api/business-report?from=2026-10-01&through=2026-12-31")).status()).toBe(403);
+  expect((await guest.request.post("/api/share",{data:{id:seat.id}})).status()).toBe(403);
+  expect((await guest.request.post("/api/payments/start",{data:{id:seat.id,purpose:"class"}})).status()).toBe(403);
+  expect((await guest.request.post("/api/file",{multipart:{id:seat.id,file:{name:"fixture.png",mimeType:"image/png",
+    buffer:Buffer.from([137,80,78,71,13,10,26,10])}}})).status()).toBe(403);
+  for (const [route,data] of [["message",{channel:"email",subject:"Synthetic",body:"Synthetic"}],
+    ["payments/refund",{payment:randomUUID()}],["payments/start",{purpose:"class"}]] as const) {
+    const known=await guest.request.post("/api/"+route,{data:{...data,id:seat.id}});
+    const missing=await guest.request.post("/api/"+route,{data:{...data,id:randomUUID()}});
+    expect(known.status()).toBe(403);expect(missing.status()).toBe(403);
+    expect(await known.json()).toEqual(await missing.json());
+  }
+  const foreign = await guest.request.post("/api/record",{data:{id:fixture.ids.offer,kind:"enrollment",title:"Foreign record"}});
+  const absent = await guest.request.post("/api/record",{data:{id:randomUUID(),kind:"enrollment",title:"Missing record"}});
+  expect(foreign.status()).toBe(absent.status());
+  expect(await foreign.json()).toEqual(await absent.json());
   await guest.goto("/workspace?record="+session.id);
   await expect(dialog(guest).getByText("Avery Morgan",{exact:true})).toBeVisible();
   await dialog(guest).getByRole("button",{name:"Check in",exact:true}).click();
@@ -432,7 +447,14 @@ testWithGuest("a signed waiver revision follows repeat visits across the roster 
     return await response.json() as AppRecord;
   }
   const waiver=await make("waiver","Studio visit policy","active",{location,body:"Wear studio socks and follow the instructor’s safety guidance."});
-  const member=await make("customer","Casey Finch","active",{location,email:uniqueEmail("casey")});
+  const email=uniqueEmail("casey");
+  const member=await make("customer","Casey Finch","active",{location,email});
+  const {admin,must,integrationsMode}=await import("../../lib/database");
+  expect(integrationsMode()).toBe("demo");
+  const db=admin();
+  const account=await db.auth.admin.createUser({email,password:fixture.password,email_confirm:true});
+  expect(account.error).toBeNull();
+  must(await db.from("app_profiles").insert({id:account.data.user!.id,name:member.title,role:"customer",customer_id:member.id}));
   const time=(value:string,days:number)=>new Date(Date.parse(value)+days*86400000).toISOString();
   const session=async (title:string,day:number)=>make("session",title,"open",{location,waiver:waiver.id,capacity:6,
     starts_at:time(fixture.unusedAt,day),ends_at:time(fixture.unusedEnd,day)});
@@ -440,7 +462,9 @@ testWithGuest("a signed waiver revision follows repeat visits across the roster 
   const first=await book("Casey’s first visit",(await session("First mobility class",1)).id);
   const repeatClass=await session("Repeat mobility class",2);
   const second=await book("Casey’s repeat visit",repeatClass.id);
-  const share=await page.request.post("/api/share",{data:{id:first.id}});
+  await signIn(guest,email);
+  expect((await guest.request.post("/api/share",{data:{id:first.id}})).status()).toBe(403);
+  const share=await guest.request.post("/api/member/item",{data:{id:first.id}});
   expect(share.ok(),await share.text()).toBeTruthy();
   await guest.goto((await share.json()).url);
   await guest.getByRole("button",{name:"Sign waiver",exact:true}).click();
@@ -477,6 +501,261 @@ testWithGuest("a signed waiver revision follows repeat visits across the roster 
   await page.screenshot({path:"artifacts/member-waiver-history.png",animations:"disabled",fullPage:true});
 });
 
+testWithGuest("customer links and queued customer notices follow the current record",async ({page,guest})=>{
+  await signIn(page);
+  const {admin,must,integrationsMode}=await import("../../lib/database");
+  expect(integrationsMode()).toBe("demo");
+  const db=admin();
+  async function create(kind:string,title:string,status:string,data:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:{kind,title,status,data}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  async function change(row:AppRecord,data:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:{id:row.id,kind:row.kind,title:row.title,version:row.version,data}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const member=await create("customer","First contact","active",{email:uniqueEmail("link-member")});
+  const next=await create("customer","Second contact","active",{email:uniqueEmail("link-next")});
+  const sale=await create("sale","Synthetic sale","open",{customer:member.id,amount:"10"});
+  async function share() {
+    const response=await page.request.post("/api/share",{data:{id:sale.id}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return ((await response.json()).url as string).split("/").at(-1)!;
+  }
+  const first=await share();
+  const notice=await page.request.post("/api/message",{data:{id:sale.id,channel:"email",subject:"Booking update",
+    body:"A synthetic customer update.",link:true}});
+  expect(notice.ok(),await notice.text()).toBeTruthy();
+  expect((await guest.request.get("/api/portal?token="+first)).ok()).toBeTruthy();
+  await change(member,{email:uniqueEmail("corrected")});
+  expect((await guest.request.get("/api/portal?token="+first)).status()).toBe(404);
+  const second=await share();
+  expect((await guest.request.get("/api/portal?token="+second)).ok()).toBeTruthy();
+  await change(sale,{customer:next.id});
+  expect((await guest.request.get("/api/portal?token="+second)).status()).toBe(404);
+  expect((await guest.request.get("/api/portal?token="+await share())).ok()).toBeTruthy();
+  const jobs=must(await db.from("app_messages").select("status").eq("record_id",sale.id).eq("subject","Booking update"));
+  expect(jobs).toEqual([{status:"suppressed"}]);
+});
+
+testWithGuest("recurring billing self-service belongs to the linked checkout account",async ({page,guest})=>{
+  await signIn(page);
+  const response=await page.request.post("/api/record",{data:{kind:"pass",title:"Synthetic recurring pass",status:"pending",
+    data:{customer:fixture.ids.member,period:"month",credits:5,amount:"25"}}});
+  expect(response.ok(),await response.text()).toBeTruthy();
+  const pass=await response.json() as AppRecord;
+  await signIn(guest,fixture.guestEmail);
+  const link=await guest.request.post("/api/member/item",{data:{id:pass.id}});
+  expect(link.ok()).toBeTruthy();
+  const token=((await link.json()).url as string).split("/").at(-1)!;
+  const started=await guest.request.post("/api/payments/start",{data:{token,purpose:"membership"}});
+  expect(started.ok(),await started.text()).toBeTruthy();
+  const {payment}=await started.json();
+  expect((await guest.request.post("/api/payments/demo",{data:{token,payment}})).ok()).toBeTruthy();
+  const billing=await guest.request.post("/api/payments/subscription",{data:{token,command:"portal"}});
+  expect(billing.ok(),await billing.text()).toBeTruthy();
+  await signIn(guest,fixture.otherEmail);
+  expect((await guest.request.post("/api/payments/subscription",{data:{token,command:"portal"}})).status()).toBe(403);
+});
+
+test("signed Stripe checkout and billing events converge when delivery order changes",async ({page})=>{
+  const {admin,must,integrationsMode}=await import("../../lib/database");
+  expect(integrationsMode()).toBe("demo");
+  const db=admin();
+  const {default:Stripe}=await import("stripe");
+  const stripe=new Stripe("sk_test_local");
+  const secret=process.env.STRIPE_WEBHOOK_SECRET!;
+  const timestamp=Math.floor(Date.now()/1000);
+  const send=async (type:string,object:Record<string,unknown>,eventId=randomUUID(),created=timestamp)=>{
+    const payload=JSON.stringify({id:"evt_"+eventId,type,created,data:{object}});
+    const signature=stripe.webhooks.generateTestHeaderString({payload,secret});
+    const response=await page.request.post("/api/webhooks/stripe",{data:payload,headers:{"content-type":"application/json","stripe-signature":signature}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return (await response.json()).status;
+  };
+  await signIn(page);
+  const response=await page.request.post("/api/record",{data:{kind:"pass",title:"Synthetic payment reconciliation",status:"pending",
+    data:{customer:fixture.ids.member,period:"month",credits:5,amount:"25"}}});
+  expect(response.ok(),await response.text()).toBeTruthy();
+  const pass=await response.json() as AppRecord;
+  const started=await page.request.post("/api/payments/start",{data:{id:pass.id,purpose:"membership"}});
+  expect(started.ok(),await started.text()).toBeTruthy();
+  const {payment}=await started.json();
+  const endId=randomUUID(),refundId=randomUUID(),subscription="sub_test_"+payment,intent="pi_test_"+payment, customer="cus_test_"+payment;
+  const metadata={payment_id:payment,record_id:pass.id};
+  const terminal={id:subscription,metadata,customer};
+  const refund={payment_intent:intent,amount_refunded:1000,currency:"usd",customer};
+  expect(await send("customer.subscription.deleted",{...terminal,metadata:{...terminal.metadata,record_id:randomUUID()}})).toBe("unmatched");
+  expect(await send("charge.refunded",refund,refundId,timestamp-2)).toBe("pending");
+  expect(await send("customer.subscription.deleted",terminal,endId,timestamp-1)).toBe("pending");
+  const invoice="in_test_"+payment;
+  expect(await send("invoice.paid",{id:invoice,billing_reason:"subscription_create",amount_paid:2500,currency:"usd",customer,
+    created:timestamp-3,parent:{subscription_details:{subscription,metadata}},payments:{has_more:false,data:[{status:"paid",amount_paid:2500,
+      currency:"usd",invoice,payment:{type:"payment_intent",payment_intent:intent}}]}})).toBe("pending");
+  expect(await send("checkout.session.completed",{id:"cs_test_"+payment,amount_total:2500,currency:"usd",payment_status:"paid",
+    payment_intent:null,subscription,customer,metadata,client_reference_id:pass.id})).toBe("paid");
+  const item=must(await db.from("app_records").select("status,data").eq("id",pass.id).single());
+  expect(item).toMatchObject({status:"ended",data:{paid_cents:1500}});
+  expect(must(await db.from("app_payments").select("amount,refunded").eq("id",payment).single()))
+    .toMatchObject({amount:2500,refunded:1000});
+  expect(await send("charge.refunded",refund,refundId,timestamp-2)).toBe("duplicate");
+  expect(await send("customer.subscription.deleted",terminal,endId,timestamp-1)).toBe("duplicate");
+
+  const created=await page.request.post("/api/record",{data:{kind:"pass",title:"Synthetic checkout ownership",status:"pending",
+    data:{customer:fixture.ids.member,period:"month",credits:5,amount:"25"}}});
+  expect(created.ok(),await created.text()).toBeTruthy();
+  const original=await created.json() as AppRecord;
+  const open=await page.request.post("/api/payments/start",{data:{id:original.id,purpose:"membership"}});
+  expect(open.ok(),await open.text()).toBeTruthy();
+  const oldPayment=(await open.json()).payment, oldMetadata={payment_id:oldPayment,record_id:original.id};
+  const reassign=()=>page.request.post("/api/record",{data:{id:original.id,kind:"pass",title:original.title,version:original.version,
+    data:{customer:fixture.ids.other}}});
+  expect((await reassign()).status()).toBe(409);
+  expect(await send("checkout.session.expired",{id:"cs_test_"+oldPayment,amount_total:2500,currency:"usd",metadata:oldMetadata})).toBe("void");
+  expect((await reassign()).ok()).toBeTruthy();
+  expect(await send("checkout.session.completed",{id:"cs_test_"+oldPayment,amount_total:2500,currency:"usd",payment_status:"paid",
+    payment_intent:null,subscription:"sub_test_"+oldPayment,customer:"cus_test_"+oldPayment,metadata:oldMetadata,client_reference_id:original.id})).toBe("needs_review");
+  expect(must(await db.from("app_records").select("status,customer_id").eq("id",original.id).single()))
+    .toEqual({status:"pending",customer_id:fixture.ids.other});
+  expect(must(await db.from("app_payments").select("status").eq("id",oldPayment).single())).toEqual({status:"issue"});
+});
+
+testWithGuest("a filtered timetable only submits a visible selected class",async ({page,guest})=>{
+  await signIn(page);
+  const response=await page.request.post("/api/record",{data:{kind:"session",title:"Filter test class",status:"open",
+    data:{location:fixture.ids.site,starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,capacity:5,public:true,amount:"0"}}});
+  expect(response.ok(),await response.text()).toBeTruthy();
+  const session=await response.json() as AppRecord;
+  await guest.setViewportSize({width:390,height:844});
+  await guest.goto("/request");
+  await guest.getByRole("radio",{name:/Filter test class/}).check();
+  await contact(guest,"Booking guest",uniqueEmail("filter"));
+  await guest.getByLabel("Date",{exact:true}).fill("2099-01-01");
+  await expect(guest.getByText("No sessions match these filters.")).toBeVisible();
+  await expect(guest.getByRole("button",{name:"Request a spot",exact:true})).toBeDisabled();
+  await expect(guest.getByLabel("Name",{exact:true})).toHaveValue("Booking guest");
+  await guest.screenshot({path:"artifacts/booking-filter-empty.png",animations:"disabled",fullPage:true});
+  await guest.getByLabel("Date",{exact:true}).fill("");
+  await expect(guest.getByRole("radio",{name:/Filter test class/})).not.toBeChecked();
+  await guest.getByRole("radio",{name:/Filter test class/}).check();
+  await guest.getByRole("button",{name:"Request a spot",exact:true}).click();
+  await expect(guest.getByRole("heading",{name:/Enrollment · Filter test class/})).toBeVisible();
+  const rows=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
+  expect(rows.some(row=>row.kind==="enrollment"&&row.parent_id===session.id&&row.status==="reserved")).toBeTruthy();
+});
+
+testWithGuest("an accepted public request retries once and guest updates have a bounded window",async ({page,guest})=>{
+  await signIn(page);
+  const {admin,must,integrationsMode}=await import("../../lib/database");
+  expect(integrationsMode()).toBe("demo");
+  const db=admin();
+  const sessionResponse=await page.request.post("/api/record",{data:{kind:"session",title:"Request retry class",status:"open",
+    data:{location:fixture.ids.site,starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,capacity:1,amount:"0",public:true}}});
+  expect(sessionResponse.ok()).toBeTruthy();
+  const session=await sessionResponse.json() as AppRecord;
+  const input={requestId:randomUUID(),mode:"class",offer:session.id,name:"Retry guest",email:uniqueEmail("retry"),data:{}};
+  const registration=await guest.request.post("/api/intake",{data:input});
+  expect(registration.ok(),await registration.text()).toBeTruthy();
+  const first=await registration.json();
+  const second=await guest.request.post("/api/intake",{data:input});
+  expect(second.ok(),await second.text()).toBeTruthy();
+  expect(await second.json()).toEqual(first);
+  expect((must(await db.from("app_messages").select("id").eq("record_id",first.id))??[])).toHaveLength(1);
+  const token=(first.portal as string).split("/").at(-1)!;
+  for(let index=0;index<12;index++) {
+    const update=await guest.request.post("/api/portal",{data:{token,command:"message",text:"Synthetic visit update"}});
+    expect(update.ok()).toBeTruthy();
+  }
+  const limited=await guest.request.post("/api/portal",{data:{token,command:"message",text:"Another update"}});
+  expect(limited.status()).toBe(429);
+  expect((await limited.json()).code).toBe("RATE_LIMIT");
+  expect((must(await db.from("app_events").select("id").eq("record_id",first.id).eq("type","guest_message"))??[])).toHaveLength(12);
+});
+
+test("staff reservations with a pass require its member and a credit",async ({page})=>{
+  await signIn(page);
+  async function create(kind:string,title:string,status:string,data:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:{kind,title,status,data}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const pass=await create("pass","One-credit pack","active",{customer:fixture.ids.member,credits:1});
+  const session=await create("session","Pass test class","open",{location:fixture.ids.site,starts_at:fixture.unusedAt,
+    ends_at:fixture.unusedEnd,capacity:5,amount:"20"});
+  const reserve=(customer?:string)=>page.request.post("/api/record",{data:{kind:"enrollment",title:"Pack visit",status:"reserved",
+    data:{session:session.id,pass:pass.id,customer,amount:"0"}}});
+  for (const invalid of [undefined,fixture.ids.other]) {
+    const rejected=await reserve(invalid);
+    expect(rejected.status()).toBe(409);
+    expect((await rejected.json()).code).toBe("CREDIT");
+  }
+  const valid=await reserve(fixture.ids.member);
+  expect(valid.ok(),await valid.text()).toBeTruthy();
+  expect((await valid.json()).amount_cents).toBe(0);
+  const exhausted=await reserve(fixture.ids.member);
+  expect(exhausted.status()).toBe(409);
+  expect((await exhausted.json()).code).toBe("CREDIT");
+  const detail=await (await page.request.get("/api/record?id="+pass.id)).json();
+  expect(detail.creditsUsed).toBe(1);
+  const rows=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
+  expect(rows.filter(row=>row.kind==="enrollment"&&row.parent_id===session.id)).toHaveLength(1);
+});
+
+testWithGuest("guest enrollment and waiver evidence stay scoped to the attendee",async ({page,guest})=>{
+  await signIn(page);
+  async function create(kind:string,title:string,status:string,data:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:{kind,title,status,data}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const location=fixture.ids.site;
+  const email=uniqueEmail("guest-waiver");
+  const member=await create("customer","Existing member","active",{location,email});
+  const waiver=await create("waiver","First visit terms","active",{location,body:"Follow the studio safety guidance."});
+  const session=await create("session","Guest waiver class","open",{location,waiver:waiver.id,capacity:5,public:true,
+    starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd});
+  const original=await create("enrollment","Member reservation","reserved",{customer:member.id,session:session.id});
+  const direct=await page.request.post("/api/record",{data:{kind:"enrollment",title:"Unsigned attendance",status:"checked_in",
+    data:{customer:member.id,session:session.id}}});
+  expect(direct.status()).toBe(409);
+  expect((await direct.json()).code).toBe("WAIVER");
+  const completion=await page.request.post("/api/record",{data:{id:original.id,kind:original.kind,title:original.title,
+    version:original.version,status:"completed"}});
+  expect(completion.status()).toBe(409);
+  expect((await completion.json()).code).toBe("WAIVER");
+  const registration=await guest.request.post("/api/intake",{data:{requestId:randomUUID(),mode:"class",offer:session.id,
+    name:"New guest",email,phone:"+14155550124",smsConsent:true,data:{}}});
+  expect(registration.ok(),await registration.text()).toBeTruthy();
+  const result=await registration.json() as {id:string;portal:string};
+  const workspace=await (await page.request.get("/api/workspace")).json() as {records:AppRecord[]};
+  const row=workspace.records.find(item=>item.id===result.id)!;
+  expect(row.customer_id).not.toBe(member.id);
+  const guestContact=workspace.records.find(item=>item.id===row.customer_id)!;
+  expect(guestContact.location_id).toBe(location);
+  expect(guestContact.data).toMatchObject({sms_consent:false,sms_consent_review_required:true});
+  expect(row.data.sms_requested_phone).toBe("+14155550124");
+  expect(workspace.records.find(item=>item.id===member.id)?.data.sms_consent).toBe(false);
+  await guest.goto(result.portal);
+  await guest.getByRole("button",{name:"Sign waiver",exact:true}).click();
+  await guest.getByLabel("Full name",{exact:true}).fill("New guest");
+  await guest.getByLabel("I agree to the terms shown above.").check();
+  await guest.getByRole("button",{name:"Submit signed waiver",exact:true}).click();
+  await expect(guest.getByText("Waiver signed by New guest.",{exact:true})).toBeVisible();
+  const history=await (await page.request.get("/api/studio/member?id="+member.id)).json();
+  expect(history.visits.find((visit:{id:string})=>visit.id===original.id)?.waiver).toBe("outstanding");
+  const assigned=await page.request.post("/api/record",{data:{id:row.id,kind:row.kind,title:row.title,version:row.version,
+    status:"checked_in",data:{customer:member.id}}});
+  expect(assigned.status()).toBe(409);
+  expect((await assigned.json()).code).toBe("WAIVER");
+  await signIn(guest,fixture.scopedEmail);
+  expect((await guest.request.get("/api/studio/member?id="+row.customer_id)).ok()).toBeTruthy();
+  expect((await guest.request.get("/api/studio/member?id="+fixture.ids.other)).status()).toBe(404);
+  await guest.goto("/workspace/print?id="+session.id);
+  await expect(guest.getByText("New guest",{exact:true})).toBeVisible();
+});
+
 test("an instructor-only occurrence change queues one notice and stays on that roster",async ({page})=>{
   const {admin,must}=await import("../../lib/database");
   const db=admin();
@@ -509,6 +788,58 @@ test("an instructor-only occurrence change queues one notice and stays on that r
   await dialog(page).getByRole("button",{name:"Activity",exact:true}).click();
   await expect(dialog(page).getByText(/1 registration notice/)).toBeVisible();
   await page.screenshot({path:"artifacts/class-roster-notice.png",animations:"disabled",fullPage:true});
+});
+
+test("an occupied future class moves its roster and holds only to an available time",async ({page})=>{
+  const {admin,must,integrationsMode}=await import("../../lib/database");
+  expect(integrationsMode()).toBe("demo");
+  const db=admin();
+  await signIn(page);
+  const location=fixture.ids.site;
+  const shift=(value:string,days:number)=>new Date(Date.parse(value)+days*86400000).toISOString();
+  async function create(kind:string,title:string,status:string,data:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:{kind,title,status,data}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const room=await create("room","Rescheduling room","active",{location,capacity:1,guest_capacity:8});
+  const pass=await create("pass","Rescheduling pack","active",{customer:fixture.ids.member,credits:2});
+  const session=await create("session","Occupied class","open",{location,room:room.id,capacity:4,amount:"20",
+    starts_at:shift(fixture.unusedAt,14),ends_at:shift(fixture.unusedEnd,14)});
+  const conflict=await create("session","Unavailable room slot","open",{location,room:room.id,capacity:4,
+    starts_at:shift(fixture.unusedAt,15),ends_at:shift(fixture.unusedEnd,15)});
+  const reserved=await create("enrollment","Pass reservation","reserved",{session:session.id,customer:fixture.ids.member,pass:pass.id});
+  const held=await create("enrollment","Held reservation","payment_due",{session:session.id,customer:fixture.ids.other});
+  const waiting=await create("enrollment","Waiting registration","waitlisted",{session:session.id,customer:fixture.ids.member});
+  const move=(version:number,starts_at:string,ends_at:string,site=location)=>page.request.post("/api/record",{data:{
+    id:session.id,kind:session.kind,title:session.title,version,data:{starts_at,ends_at,location:site}}});
+  expect((await move(session.version,conflict.starts_at!,conflict.ends_at!)).status()).toBe(409);
+  const begins=shift(fixture.unusedAt,16),finishes=shift(fixture.unusedEnd,16);
+  const moved=await move(session.version,begins,finishes);
+  expect(moved.ok(),await moved.text()).toBeTruthy();
+  const latest=await moved.json() as AppRecord;
+  expect((await move(session.version,begins,finishes)).status()).toBe(409);
+  expect((await move(latest.version,begins,finishes,fixture.ids.remote)).status()).toBe(409);
+  const children=must(await db.from("app_records").select("id,starts_at,ends_at,hold_until,status,version").eq("parent_id",session.id))!;
+  expect(children).toHaveLength(3);
+  for (const child of children) {
+    expect(new Date(child.starts_at).toISOString()).toBe(begins);
+    expect(new Date(child.ends_at).toISOString()).toBe(finishes);
+  }
+  expect(children.find(row=>row.id===held.id)?.hold_until).toBe(held.hold_until);
+  const allocations=must(await db.from("app_allocations").select("record_id,starts_at,ends_at,expires_at").eq("resource_id",session.id))!;
+  expect(allocations).toHaveLength(2);
+  for (const allocation of allocations) expect(new Date(allocation.starts_at).toISOString()).toBe(begins);
+  expect(allocations.find(row=>row.record_id===held.id)?.expires_at).toBe(held.hold_until);
+  expect((must(await db.from("app_credit_uses").select("enrollment_id").eq("pass_id",pass.id))??[])).toEqual([{enrollment_id:reserved.id}]);
+  const notices=must(await db.from("app_messages").select("record_id").in("record_id",[reserved.id,held.id,waiting.id])
+    .like("dedup_key","studio-session:%"))!;
+  expect(notices.map(row=>row.record_id).sort()).toEqual([reserved.id,held.id,waiting.id].sort());
+  const attendance=children.find(row=>row.id===reserved.id)!;
+  const check=await page.request.post("/api/record",{data:{id:reserved.id,kind:reserved.kind,title:reserved.title,
+    version:attendance.version,status:"checked_in"}});
+  expect(check.ok(),await check.text()).toBeTruthy();
+  expect((await move(latest.version,shift(fixture.unusedAt,17),shift(fixture.unusedEnd,17))).status()).toBe(409);
 });
 
 test("standalone vendor pricing and member files preview and import twice without duplicates",async ({page})=>{

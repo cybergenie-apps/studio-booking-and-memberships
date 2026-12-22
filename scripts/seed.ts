@@ -52,9 +52,14 @@ const site = await add("site","location",locationName,"active",{timezone:"Americ
   description:"Synthetic location used for local evaluation.",emergency_notes:"Contact the building office for urgent access.",
   after_hours_phone:"+14155550117"});
 const remote = await add("remote","location","North location","active",{timezone:"America/New_York",address:"200 Demo Avenue"});
-const member = await add("member","customer","Avery Morgan","active",{email:guestEmail,phone:"+14155550101",sms_consent:true,company:"Avery Design"});
+const member = await add("member","customer","Avery Morgan","active",{email:guestEmail,phone:"+14155550101",company:"Avery Design"});
 const other = await add("other","customer","Rowan Ellis","active",{email:otherEmail,phone:"+14155550103"});
 const owner = await login(ownerEmail,"Riley Chen","owner");
+if (member.data.sms_consent!==true) {
+  const operator:Profile = {id:owner,name:"Riley Chen",role:"owner",active:true,location_id:null,customer_id:null};
+  await writePrepared(db,await prepareRecord(db,{kind:member.kind,title:member.title,version:member.version,
+    data:{sms_consent:true}},member,operator),operator,{origin:"demo"});
+}
 const vendor = await login(vendorEmail,"Sam Rivera","vendor");
 const staff = await login(scopedEmail,"Alex Porter","staff",undefined,site.id);
 const memberUser = await login(guestEmail,"Avery Morgan","customer",member.id);

@@ -33,7 +33,7 @@ export async function optionalActor() {
 }
 
 export function appResponse<T>(data: T, status = 200) {
-  return Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
+  return Response.json(data,{status,headers:{"Cache-Control":"no-store","X-Robots-Tag":"noindex, nofollow"}});
 }
 
 export async function jsonBody(request: Request) {
@@ -57,7 +57,11 @@ export function route(handler: Handler): Handler {
     try {
       return await handler(request);
     } catch (error) {
-      if (error instanceof AppError) return appResponse({error:error.message,code:error.code},error.status);
+      if (error instanceof AppError) {
+        const response=appResponse({error:error.message,code:error.code},error.status);
+        if(error.code==="RATE_LIMIT") response.headers.set("Retry-After","900");
+        return response;
+      }
       console.error("Unexpected application request error", {name:error instanceof Error ? error.name : "unknown"});
       return appResponse({error:"Something went wrong. Try again shortly.",code:"SERVER"},500);
     }

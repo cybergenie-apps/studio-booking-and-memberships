@@ -36,7 +36,7 @@ export const definition: AppDefinition = {
       icon:"ticket",section:"operations",states:["payment_due","reserved","waitlisted","checked_in","completed","cancelled","expired"],
       parent:"session",flow:{payment_due:["reserved","cancelled","expired"],reserved:["checked_in","cancelled","completed"],
         waitlisted:["reserved","payment_due","cancelled"],checked_in:["completed"],completed:[],cancelled:[],expired:["payment_due","cancelled"]},
-      fields:[customer,location,ref("session","Class or appointment","session",true),ref("pass","Use membership or pack","pass"),
+      fields:[customer,location,ref("session","Class or appointment","session",true),{...ref("pass","Use membership or pack","pass"),hint:"Choose the customer first."},
         price("amount","Drop-in charge"),note("notes","Notes for the studio")],
       reserve:{states:["payment_due","reserved","checked_in","completed"],occurrence:"session",holding:["payment_due"],minutes:30},
       payments:[{purpose:"class",label:"Pay drop-in fee",states:["payment_due"],amount:"full",target:"reserved"}],

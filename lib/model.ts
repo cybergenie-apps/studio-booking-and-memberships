@@ -57,6 +57,9 @@ export type MessageRow = {
   recipient: string;
   subject: string;
   studio_portal_token?:string|null;
+  recipient_customer_id?:string|null;
+  portal_token_hash?:string|null;
+  sms_consent_at?:string|null;
   body: string;
   status: string;
   due_at: string;
@@ -76,7 +79,10 @@ export type Charge = {
   provider_checkout: string | null;
   provider_intent: string | null;
   provider_subscription: string | null;
-  checkout_url: string | null;
+  payer_profile_id?:string|null;
+  payer_customer_id?:string|null;
+  provider_customer?:string|null;
+  checkout_url?: string | null;
   refunded: number;
   tender?: "stripe"|"cash"|"check"|"bank"|"other";
   reference?: string | null;
@@ -209,6 +215,7 @@ export type PortalView = {
   canCancel: boolean;
   canMessage: boolean;
   canWaive: boolean;
+  canManageBilling: boolean;
   signature?: string;
   payments: { purpose: PaymentPurpose; label: string; amount: number }[];
 };
@@ -218,6 +225,10 @@ export const operatorRoles = new Set<Role>(["owner","manager","staff"]);
 
 export function isOperator(profile: Profile) {
   return operatorRoles.has(profile.role);
+}
+
+export function isLinkedMember(profile:Profile|null|undefined,row:Pick<AppRecord,"customer_id">) {
+  return profile?.role==="customer" && !!profile.customer_id && profile.customer_id===row.customer_id;
 }
 
 export function stringValue(input: unknown) {
