@@ -124,7 +124,7 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
         <label className="field"><span>Email</span><input value={email} type="email" autoComplete="email" required maxLength={254} onChange={(event) => setEmail(event.target.value)}/></label>
         <label className="field"><span>Mobile number (optional)</span><input value={phone} type="tel" autoComplete="tel" maxLength={35} onChange={(event) => setPhone(event.target.value)}/></label>
         <label className="toggle-line"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)}/>
-          <span>Text me about this request<small>Message and data rates may apply. Reply STOP to opt out.</small></span>
+          <span>Request text updates about this booking<small>The studio confirms your number and permission first. Message and data rates may apply. Reply STOP to opt out.</small></span>
         </label>
       </div>
       {fields.length ? <div className="subhead"><h2>Request details</h2></div> : null}

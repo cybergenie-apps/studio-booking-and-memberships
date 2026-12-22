@@ -59,6 +59,7 @@ export type MessageRow = {
   studio_portal_token?:string|null;
   recipient_customer_id?:string|null;
   portal_token_hash?:string|null;
+  sms_consent_at?:string|null;
   body: string;
   status: string;
   due_at: string;

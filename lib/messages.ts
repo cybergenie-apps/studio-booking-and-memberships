@@ -5,6 +5,7 @@ import { labelFor, stringValue } from "./model";
 import { assertOperator, assertReader, definition, recordById } from "./records";
 import { isTwilioMessageSid, prepareTwilioSms, readTwilioWebhook, smsBodyLimit, submitTwilioSms, twilioInboundMessageTime, twilioXml, unconfirmedSmsNote } from "./twilio";
 import { AppError, e164, parse, uuid } from "./validation";
+import { hasSmsConsent } from "./sms-consent";
 
 export async function queueMessage(
   row: AppRecord,
@@ -23,7 +24,7 @@ export async function queueMessage(
   const recipient = input.channel === "email" ? email : phone;
   if (!recipient) throw new AppError("This contact has no " + (input.channel === "email" ? "email." : "mobile number."));
   if (input.channel === "sms") {
-    if (contact.data.sms_consent !== true) throw new AppError("Record the customer’s SMS opt-in first.",409,"CONSENT");
+    if (!hasSmsConsent(contact.data,phone)) throw new AppError("Confirm text permission for this mobile number first.",409,"CONSENT");
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",phone).eq("active",true).maybeSingle());
     if (blocked) throw new AppError("This number opted out of SMS.",409,"CONSENT");
   }
@@ -41,7 +42,8 @@ export async function queueMessage(
   }
   const fields = {record_id:row.id,channel:input.channel,recipient,subject:input.subject,body:body.slice(0,4000),
     due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null,
-    recipient_customer_id:row.customer_id,portal_token_hash:token?tokenHash(token):null};
+    recipient_customer_id:row.customer_id,portal_token_hash:token?tokenHash(token):null,
+    sms_consent_at:input.channel==="sms"?contact.data.sms_consent_at:null};
   if (input.dedup) must(await db.from("app_messages").upsert(fields,{onConflict:"dedup_key",ignoreDuplicates:true}));
   else must(await db.from("app_messages").insert(fields));
   return {status:"queued"};
@@ -105,7 +107,8 @@ async function deliver(job: MessageRow): Promise<Delivery | null> {
   }
   if (job.channel === "sms") {
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",job.recipient).eq("active",true).maybeSingle());
-    if (blocked || !contact || contact.data.sms_consent !== true) {
+    if (blocked || !contact || !hasSmsConsent(contact.data,job.recipient) || !job.sms_consent_at ||
+      Date.parse(job.sms_consent_at)!==Date.parse(stringValue(contact.data.sms_consent_at))) {
       return {status:"suppressed",id:null};
     }
   }

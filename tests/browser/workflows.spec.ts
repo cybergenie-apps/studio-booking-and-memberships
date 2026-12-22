@@ -696,13 +696,17 @@ testWithGuest("guest enrollment and waiver evidence stay scoped to the attendee"
   expect(completion.status()).toBe(409);
   expect((await completion.json()).code).toBe("WAIVER");
   const registration=await guest.request.post("/api/intake",{data:{requestId:randomUUID(),mode:"class",offer:session.id,
-    name:"New guest",email,data:{}}});
+    name:"New guest",email,phone:"+14155550124",smsConsent:true,data:{}}});
   expect(registration.ok(),await registration.text()).toBeTruthy();
   const result=await registration.json() as {id:string;portal:string};
   const workspace=await (await page.request.get("/api/workspace")).json() as {records:AppRecord[]};
   const row=workspace.records.find(item=>item.id===result.id)!;
   expect(row.customer_id).not.toBe(member.id);
-  expect(workspace.records.find(item=>item.id===row.customer_id)?.location_id).toBe(location);
+  const guestContact=workspace.records.find(item=>item.id===row.customer_id)!;
+  expect(guestContact.location_id).toBe(location);
+  expect(guestContact.data).toMatchObject({sms_consent:false,sms_consent_review_required:true});
+  expect(row.data.sms_requested_phone).toBe("+14155550124");
+  expect(workspace.records.find(item=>item.id===member.id)?.data.sms_consent).toBe(false);
   await guest.goto(result.portal);
   await guest.getByRole("button",{name:"Sign waiver",exact:true}).click();
   await guest.getByLabel("Full name",{exact:true}).fill("New guest");

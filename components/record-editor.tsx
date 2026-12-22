@@ -10,7 +10,7 @@ import type { AppRecord, Charge, Conversion, Entity, EventRow, FileRow, MessageR
 import { allowedStates, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
 import { allowedPayments } from "@/lib/payment-rules";
 import { OfflineReceipts } from "./offline-receipts";
-import { centsInput, fieldToDraft } from "@/lib/validation";
+import { centsInput, e164, fieldToDraft } from "@/lib/validation";
 import {
   defaultValue, displayDate, displayDetail, Failure, FieldInput, Glyph, lineItems, messageOf, Money, requestJson, sendFile, Status,
 } from "./ui";
@@ -53,6 +53,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const refZone = records.find(({id}) => id === data.location)?.data.timezone ?? record?.data.timezone;
   const timeZone = stringValue(refZone) || zone;
   const id = record?.id;
+  const changedPhone = entity.key==="customer" && !!record && e164(stringValue(data.phone))!==e164(stringValue(record.data.phone));
 
   useEffect(() => {
     const el = dialog.current;
@@ -177,7 +178,9 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
             <label className="field"><span>Status</span><select aria-label="Status" value={status} onChange={(event)=>setStatus(event.target.value)}>
               {choices.map((item)=><option value={item} key={item}>{labelFor(item)}</option>)}</select></label>
             {entity.fields.filter((field)=>operator || ["starts_at","ends_at","resolution"].includes(field.key)).map((field)=><FieldInput key={field.key}
-              field={entity.key==="enrollment" && field.key==="customer" && data.pass?{...field,required:true}:field}
+              field={entity.key==="enrollment" && field.key==="customer" && data.pass?{...field,required:true}:
+                field.key==="sms_consent" && changedPhone?{...field,hint:"Save the new number, then confirm text permission."}:field}
+              disabled={field.key==="sms_consent" && (changedPhone || !e164(stringValue(data.phone)))}
               timezone={timeZone} value={data[field.key]} records={records} people={people}
               choices={entity.key==="enrollment" && field.key==="pass"?records.filter(row=>row.kind==="pass" &&
                 row.customer_id===data.customer && row.status==="active").map(row=>({id:row.id,title:row.title})):undefined}
@@ -186,7 +189,9 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
                   setStatus("reserved");
                 setData((before)=>({...before,[field.key]:value,
                   ...(entity.key==="enrollment" && field.key==="customer" && value!==before.customer?{pass:""}:{}),
-                  ...(entity.key==="enrollment" && field.key==="pass" && value?{amount:"0"}:{})}));
+                  ...(entity.key==="enrollment" && field.key==="pass" && value?{amount:"0"}:{}),
+                  ...(entity.key==="customer" && field.key==="phone" && e164(stringValue(value))!==e164(stringValue(before.phone))?
+                    {sms_consent:false}:{})}));
               }}/>)}
             {operator && priced.length && entity.fields.some((field)=>field.key==="line_items") ? <div className="field wide">
               <label htmlFor="price-book-select">Use the price book</label>
@@ -199,6 +204,10 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
                       {description:item.title,quantity:1,price:centsInput(item.amount_cents)}]}));setPriceItem("");}}>
                   Add from price book</button></div></div>:null}
           </div>
+          {entity.key==="customer" && record?.data.sms_consent_review_required===true && data.sms_consent!==true && !changedPhone ?
+            <p className="notice">Text permission needs confirmation for this mobile number.</p>:null}
+          {entity.key!=="customer" && record?.data.sms_requested_phone && operator ?
+            <p className="notice">Text updates requested for {stringValue(record.data.sms_requested_phone)}. Confirm the number and permission on the member record.</p>:null}
           {entity.fields.some((field)=>field.type==="datetime") ? <p className="muted">Times in {timeZone.replaceAll("_"," ")}.</p>:null}
         </form>: null}
         {!operator && record ? <dl className="read-grid">

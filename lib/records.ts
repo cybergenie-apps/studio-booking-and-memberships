@@ -5,6 +5,7 @@ import { admin, first, must, type AdminClient } from "./database";
 import type { AppDefinition, AppRecord, Entity, FieldValue, Profile, RecordData, RecordDraft } from "./model";
 import { allowedStates, canView, closedStates, isOperator, numberValue, stringValue, valueArray } from "./model";
 import { AppError, assertZone, fieldToDraft, normalizeDraft, parse, totalAmount, uuid } from "./validation";
+import { prepareSmsContact } from "./sms-consent";
 
 export const definition: AppDefinition = appDefinition;
 const entities = new Map(definition.entities.map((entity) => [entity.key, entity]));
@@ -156,6 +157,7 @@ export async function prepareRecord(
   }
   const zone = await timezoneFor(db,entity,input,previous);
   const data = normalizeDraft(entity,input,zone,previous);
+  if (entity.key === "customer") prepareSmsContact(data,input,previous,profile);
   if (entity.key === "coupon" && data.code) data.code = stringValue(data.code).trim().toUpperCase();
   if (entity.key==="schedule_rule" && stringValue(data.blackouts).split(/\s+/).filter(Boolean)
     .some(day => !/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)) ||

@@ -191,10 +191,13 @@ export async function submitIntake(input: IntakeInput,profile?:Profile|null,sour
   const phone = input.phone ? e164(input.phone) : "";
   if (input.phone && !phone) throw new AppError("Enter a valid phone number with country code.");
   if (input.smsConsent && !phone) throw new AppError("Enter a mobile number to receive text updates.");
+  const smsRequest = input.smsConsent ? {sms_requested_phone:phone,sms_requested_at:new Date().toISOString()} : {};
   const run = async (nextStatus: string) => {
     const prepared = await prepareRecord(db,{id:randomUUID(),kind:mode.kind,title,status:nextStatus,data});
+    Object.assign(prepared.row.data,smsRequest);
     return first(must(await db.rpc("app_create_intake",{
-      p_key:input.requestId,p_bucket:fingerprint,p_contact:{name:input.name,email:input.email,phone,sms_consent:input.smsConsent},
+      p_key:input.requestId,p_bucket:fingerprint,p_contact:{name:input.name,email:input.email,phone,sms_consent:false,
+        sms_consent_review_required:input.smsConsent,...smsRequest},
       p_row:prepared.row,p_resources:prepared.resources,p_quantity:prepared.quantity,p_credit:prepared.credit,
       p_token_hash:tokenHash(token),p_token_expires:new Date(Date.now()+30*86400000).toISOString(),
       p_actor:member?.id??null,p_source_bucket:sourceBucket??null,

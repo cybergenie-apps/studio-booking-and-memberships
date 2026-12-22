@@ -70,6 +70,19 @@ console.log("✓ Migrations, authentication, row access, and restricted RPCs");
   console.log("✓ Twilio consent ordering, duplicate events, and access checks");
 }
 
+{
+  const id=randomUUID();
+  try {
+    must(await db.from("app_records").insert({id,kind:"customer",title:"Synthetic consent",status:"active",
+      data:{phone:"+14155550122",sms_consent:false}}));
+    const invalid=await db.from("app_records").update({data:{phone:"+14155550122",sms_consent:true}}).eq("id",id);
+    assert.match(invalid.error?.message??"",/^CONSENT:/,"Bare consent cannot authorize a number.");
+  } finally {
+    must(await db.from("app_records").delete().eq("id",id));
+  }
+  console.log("✓ SMS consent requires number-specific evidence");
+}
+
 const resource = first(must(await db.from("app_records").insert({kind:"resource",title:"Synthetic race room",
   status:"active",data:{capacity:1}}).select("*").single()) as AppRecord|null);
 const idA = randomUUID();
