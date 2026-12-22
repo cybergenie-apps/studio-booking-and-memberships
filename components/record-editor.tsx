@@ -177,8 +177,17 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
             <label className="field"><span>Status</span><select aria-label="Status" value={status} onChange={(event)=>setStatus(event.target.value)}>
               {choices.map((item)=><option value={item} key={item}>{labelFor(item)}</option>)}</select></label>
             {entity.fields.filter((field)=>operator || ["starts_at","ends_at","resolution"].includes(field.key)).map((field)=><FieldInput key={field.key}
-              field={field} timezone={timeZone} value={data[field.key]} records={records} people={people}
-              change={(value)=>setData((before)=>({...before,[field.key]:value}))}/>)}
+              field={entity.key==="enrollment" && field.key==="customer" && data.pass?{...field,required:true}:field}
+              timezone={timeZone} value={data[field.key]} records={records} people={people}
+              choices={entity.key==="enrollment" && field.key==="pass"?records.filter(row=>row.kind==="pass" &&
+                row.customer_id===data.customer && row.status==="active").map(row=>({id:row.id,title:row.title})):undefined}
+              change={(value)=>{
+                if(entity.key==="enrollment" && field.key==="pass" && value && status==="payment_due" && choices.includes("reserved"))
+                  setStatus("reserved");
+                setData((before)=>({...before,[field.key]:value,
+                  ...(entity.key==="enrollment" && field.key==="customer" && value!==before.customer?{pass:""}:{}),
+                  ...(entity.key==="enrollment" && field.key==="pass" && value?{amount:"0"}:{})}));
+              }}/>)}
             {operator && priced.length && entity.fields.some((field)=>field.key==="line_items") ? <div className="field wide">
               <label htmlFor="price-book-select">Use the price book</label>
               <div className="actions"><select id="price-book-select" value={priceItem} onChange={(event)=>setPriceItem(event.target.value)}>

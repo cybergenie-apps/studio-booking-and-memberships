@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { StudioTimetable } from "./studio-timetable";
+import { emptyTimetableFilters,matchingSessions,StudioTimetable,type TimetableFilters } from "./studio-timetable";
 import { useRouter } from "next/navigation";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, Intake, PublicOffer } from "@/lib/model";
@@ -20,6 +20,7 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
   const [mode,setMode] = useState<Intake>(app.intake.find((item) => item.key === initialMode) ?? app.intake[0]);
   const [catalog,setCatalog] = useState<CatalogResponse|null>(null);
   const [offer,setOffer] = useState(initialOffer ?? "");
+  const [filters,setFilters]=useState(emptyTimetableFilters);
   const [name,setName] = useState("");
   const [email,setEmail] = useState("");
   const [phone,setPhone] = useState("");
@@ -40,7 +41,8 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
 
   const entity = app.entities.find((item) => item.key === mode.kind)!;
   const offers = catalog?.catalog[mode.key] ?? [];
-  const selected = offers.find((item) => item.id === offer);
+  const visible=mode.catalog==="session"?matchingSessions(offers,filters,defaultZone):offers;
+  const selected = visible.find((item) => item.id === offer);
   const timezone = stringValue(selected?.detail.timezone) || defaultZone;
   const fields = entity.fields.filter((field) => mode.fields.includes(field.key));
   const optionChoices = (kind:string) => (catalog?.options ?? []).filter((item) => item.kind === kind && item.activity === selected?.detail.activity)
@@ -48,6 +50,10 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
 
   async function submit(event:FormEvent) {
     event.preventDefault();
+    if (mode.catalog && !selected) {
+      setError("Choose one of the available options shown above.");
+      return;
+    }
     setError("");setBusy(true);
     requestId.current ??= crypto.randomUUID();
     const withDefaults = Object.fromEntries(fields.map((field) => [field.key,data[field.key] ?? defaultValue(field)]));
@@ -66,6 +72,13 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
       router.push(result.portal);
     } catch (error) { setError(messageOf(error)); }
     finally { setBusy(false); }
+  }
+
+  function changeFilters(next:TimetableFilters) {
+    setFilters(next);
+    if (offer && !matchingSessions(offers,next,defaultZone).some(row=>row.id===offer)) {
+      setOffer("");requestId.current=null;setError("");
+    }
   }
 
   const renderOffer=(item:PublicOffer)=><label key={item.id} className={"offer"+(offer === item.id ? " chosen" : "")}>
@@ -89,7 +102,7 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
       {app.intake.length > 1 ? <div className="tab-list" aria-label="Choose a request type">
         {app.intake.map((item) => <button type="button" key={item.key} aria-pressed={mode.key === item.key}
           className={mode.key === item.key ? "selected" : ""} onClick={() => {
-            setMode(item);setOffer("");setData({});setSavedLink("");setError("");requestId.current=null;
+            setMode(item);setOffer("");setFilters(emptyTimetableFilters);setData({});setSavedLink("");setError("");requestId.current=null;
           }}>{item.label}</button>)}
       </div> : null}
       {pass && mode.pass ? <p className="notice">A membership or class pass is linked. Use the email on that pass.</p> : null}
@@ -101,7 +114,8 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
         <legend>{mode.catalogLabel}</legend>
         {!catalog ? <p className="muted">Loading availability…</p> : null}
         {catalog && !offers.length ? <p className="empty-inline">There are no public options available right now.</p> : null}
-        {mode.catalog==="session" && offers.length ? <StudioTimetable offers={offers} zone={defaultZone} render={renderOffer}/>:
+        {mode.catalog==="session" && offers.length ? <StudioTimetable offers={offers} visible={visible} filters={filters}
+          onChange={changeFilters} render={renderOffer}/>:
           offers.map(renderOffer)}
       </fieldset>:null}
       <div className="subhead"><h2>Contact details</h2></div>

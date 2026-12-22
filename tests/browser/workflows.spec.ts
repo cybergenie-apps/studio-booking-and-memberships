@@ -553,6 +553,59 @@ testWithGuest("recurring billing self-service belongs to the linked checkout acc
   expect((await guest.request.post("/api/payments/subscription",{data:{token,command:"portal"}})).status()).toBe(403);
 });
 
+testWithGuest("a filtered timetable only submits a visible selected class",async ({page,guest})=>{
+  await signIn(page);
+  const response=await page.request.post("/api/record",{data:{kind:"session",title:"Filter test class",status:"open",
+    data:{location:fixture.ids.site,starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,capacity:5,public:true,amount:"0"}}});
+  expect(response.ok(),await response.text()).toBeTruthy();
+  const session=await response.json() as AppRecord;
+  await guest.setViewportSize({width:390,height:844});
+  await guest.goto("/request");
+  await guest.getByRole("radio",{name:/Filter test class/}).check();
+  await contact(guest,"Booking guest",uniqueEmail("filter"));
+  await guest.getByLabel("Date",{exact:true}).fill("2099-01-01");
+  await expect(guest.getByText("No sessions match these filters.")).toBeVisible();
+  await expect(guest.getByRole("button",{name:"Request a spot",exact:true})).toBeDisabled();
+  await expect(guest.getByLabel("Name",{exact:true})).toHaveValue("Booking guest");
+  await guest.screenshot({path:"artifacts/booking-filter-empty.png",animations:"disabled",fullPage:true});
+  await guest.getByLabel("Date",{exact:true}).fill("");
+  await expect(guest.getByRole("radio",{name:/Filter test class/})).not.toBeChecked();
+  await guest.getByRole("radio",{name:/Filter test class/}).check();
+  await guest.getByRole("button",{name:"Request a spot",exact:true}).click();
+  await expect(guest.getByRole("heading",{name:/Enrollment · Filter test class/})).toBeVisible();
+  const rows=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
+  expect(rows.some(row=>row.kind==="enrollment"&&row.parent_id===session.id&&row.status==="reserved")).toBeTruthy();
+});
+
+test("staff reservations with a pass require its member and a credit",async ({page})=>{
+  await signIn(page);
+  async function create(kind:string,title:string,status:string,data:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:{kind,title,status,data}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const pass=await create("pass","One-credit pack","active",{customer:fixture.ids.member,credits:1});
+  const session=await create("session","Pass test class","open",{location:fixture.ids.site,starts_at:fixture.unusedAt,
+    ends_at:fixture.unusedEnd,capacity:5,amount:"20"});
+  const reserve=(customer?:string)=>page.request.post("/api/record",{data:{kind:"enrollment",title:"Pack visit",status:"reserved",
+    data:{session:session.id,pass:pass.id,customer,amount:"0"}}});
+  for (const invalid of [undefined,fixture.ids.other]) {
+    const rejected=await reserve(invalid);
+    expect(rejected.status()).toBe(409);
+    expect((await rejected.json()).code).toBe("CREDIT");
+  }
+  const valid=await reserve(fixture.ids.member);
+  expect(valid.ok(),await valid.text()).toBeTruthy();
+  expect((await valid.json()).amount_cents).toBe(0);
+  const exhausted=await reserve(fixture.ids.member);
+  expect(exhausted.status()).toBe(409);
+  expect((await exhausted.json()).code).toBe("CREDIT");
+  const detail=await (await page.request.get("/api/record?id="+pass.id)).json();
+  expect(detail.creditsUsed).toBe(1);
+  const rows=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
+  expect(rows.filter(row=>row.kind==="enrollment"&&row.parent_id===session.id)).toHaveLength(1);
+});
+
 testWithGuest("guest enrollment and waiver evidence stay scoped to the attendee",async ({page,guest})=>{
   await signIn(page);
   async function create(kind:string,title:string,status:string,data:Record<string,unknown>) {

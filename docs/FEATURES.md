@@ -30,6 +30,7 @@ Self-hostable classes, memberships, and front-desk tools for independent studios
 
 - Publish classes, workshops, and appointments. Schedule rooms and instructors, limit capacity, keep attendance rosters, and check participants in.
 - Offer drop-in checkout, one-time class packs, and recurring memberships. Use an active pass to book within its credit balance. Track cancellations, expired holds, pass standing, and signed renewal and failed-payment events.
+- When staff reserve a visit using a pass, select the member first and choose one of that member's active passes. The reservation records the matching credit use.
 - Allow guests to join a full class's waitlist, then fill an open seat and allocate membership credit. Use customer links and reminders for bookings and passes.
 - Record front-desk sales through hosted checkout, including line items and tax adjustments. Review attendance and payment totals and export records.
 

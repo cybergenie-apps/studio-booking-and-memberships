@@ -187,6 +187,12 @@ export async function prepareRecord(
     if (zone === defaultZone && occurrence?.data.timezone) data.timezone = occurrence.data.timezone;
   }
   if (customer && entity.fields.some((field) => field.key === "customer")) data.customer = customer;
+  if (entity.key==="enrollment" && data.pass && ["payment_due","reserved","waitlisted","checked_in","completed"].includes(status)) {
+    const pass=references.get(stringValue(data.pass));
+    if (!customer || pass?.customer_id!==customer) throw new AppError("Select the member who owns this pass.",409,"CREDIT");
+    if (status==="payment_due") throw new AppError("Reserve the spot using the selected pass.",409,"CREDIT");
+    data.amount=0;
+  }
 
   const instructor=entity.key==="session"?references.get(stringValue(data.instructor)):undefined;
   const assignee = (entity.key==="session"?instructor?.assignee_id:occurrence?.assignee_id) ?? referenceId(data.assignee);
@@ -294,7 +300,7 @@ export async function prepareRecord(
       customer_id:customer,location_id:location,parent_id:parentId,assignee_id:assignee,
       starts_at:start,ends_at:end,hold_until:holdUntil,amount_cents:amount,version:draft.version ?? (previous?.version ?? 0),
     },
-    resources,quantity:qty,credit:entity.key === "enrollment" && reserves && customer && data.pass
+    resources,quantity:qty,credit:entity.key === "enrollment" && reserves && data.pass
       ? referenceId(data.pass) : null,
   };
 }

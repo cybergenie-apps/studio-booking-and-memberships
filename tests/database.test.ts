@@ -116,13 +116,13 @@ if (definition.slug === "studio-booking") {
   const bookingId = randomUUID();
   const renewalId = "evt_renewal_" + passId;
   const failedId = "evt_failed_" + passId;
-  must(await db.from("app_records").insert([{id:passId,kind:"pass",title:"Synthetic membership cycle",status:"active",
-    customer_id:fixture.ids.member,data:{credits:5}},
-    {id:bookingId,kind:"enrollment",title:"Synthetic previous-cycle visit",status:"checked_in",customer_id:fixture.ids.member,data:{}}]));
+  must(await db.from("app_records").insert({id:passId,kind:"pass",title:"Synthetic membership cycle",status:"active",
+    customer_id:fixture.ids.member,data:{credits:5}}));
+  must(await db.rpc("app_save_record",{p_actor:null,p_row:{id:bookingId,kind:"enrollment",title:"Synthetic previous-cycle visit",
+    status:"checked_in",version:0,customer_id:fixture.ids.member,data:{pass:passId}},p_credit:passId}));
   const charge = first(must(await db.from("app_payments").insert({record_id:passId,purpose:"membership",amount:5000,
     currency:"usd",status:"paid",period:"month",provider_subscription:"sub_cycle_fixture"}).select("*").single()) as Charge|null);
   try {
-    must(await db.from("app_credit_uses").insert({pass_id:passId,enrollment_id:bookingId,cycle:0}));
     const next = {p_event_id:renewalId,p_payment:charge.id,p_category:"renewal",p_amount:5000,p_currency:"usd",
       p_checkout:"renewal:"+renewalId,p_intent:"pi_yearly_"+passId,p_subscription:"sub_cycle_fixture",p_occurred_at:10};
     assert.equal(must(await db.rpc("app_apply_payment",next)),"active");
@@ -139,11 +139,32 @@ if (definition.slug === "studio-booking") {
     assert.equal(failed.status,"overdue");
   } finally {
     must(await db.from("app_provider_events").delete().in("id",[renewalId,failedId]));
-    must(await db.from("app_credit_uses").delete().eq("pass_id",passId));
+    must(await db.from("app_records").delete().eq("id",bookingId));
     must(await db.from("app_payments").delete().eq("record_id",passId));
-    must(await db.from("app_records").delete().in("id",[bookingId,passId]));
+    must(await db.from("app_records").delete().eq("id",passId));
   }
   console.log("✓ Recurring membership renewal resets credits and failed billing marks the pass overdue");
+}
+
+{
+  const passId=randomUUID(), enrollmentId=randomUUID(), missingId=randomUUID(), wrongId=randomUUID();
+  must(await db.from("app_records").insert({id:passId,kind:"pass",title:"Synthetic pack",status:"active",
+    customer_id:fixture.ids.member,data:{credits:1}}));
+  const save=(id:string,customer:string|null,credit:string|null)=>db.rpc("app_save_record",{
+    p_actor:null,p_row:{id,kind:"enrollment",title:"Synthetic pack visit",status:"reserved",version:0,
+      customer_id:customer,data:{pass:passId}},p_credit:credit,
+  });
+  try {
+    assert.match((await save(missingId,null,null)).error?.message??"",/CREDIT:/);
+    assert.match((await save(wrongId,fixture.ids.other,null)).error?.message??"",/CREDIT:/);
+    must(await save(enrollmentId,fixture.ids.member,passId));
+    assert.deepEqual(must(await db.from("app_records").select("id").in("id",[missingId,wrongId])),[]);
+    assert.equal((must(await db.from("app_credit_uses").select("enrollment_id").eq("pass_id",passId))??[]).length,1);
+    console.log("✓ Enrollment and pass credit constraints remain atomic");
+  } finally {
+    must(await db.from("app_records").delete().in("id",[enrollmentId,missingId,wrongId]));
+    must(await db.from("app_records").delete().eq("id",passId));
+  }
 }
 
 const ownerId = (JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {owner:string}).owner;
