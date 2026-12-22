@@ -67,6 +67,42 @@ $$;
 revoke all on function public.app_portal_record(text) from public,anon,authenticated;
 grant execute on function public.app_portal_record(text) to service_role;
 
+-- Recheck the bearer grant under the same locks as the authorized mutation.
+create function public.app_lock_portal_record(p_token_hash text,p_record uuid)
+returns public.app_records language plpgsql set search_path=public,pg_catalog as $$
+declare
+  item public.app_records;
+  session_id uuid;
+  current_contact_key text;
+begin
+  select parent_id into session_id from public.app_records where id=p_record and kind='enrollment';
+  perform id from public.app_records where id=session_id and kind='session' for update;
+  select * into item from public.app_records where id=p_record for update;
+  if item.id is null or (item.kind='enrollment' and item.parent_id is distinct from session_id) then
+    raise exception 'STALE: This request link is no longer available.';
+  end if;
+  select public.app_contact_link_key(data) into current_contact_key from public.app_records where id=item.customer_id for share;
+  perform l.token_hash from public.app_portal_links l where l.token_hash=p_token_hash and l.record_id=item.id
+    and l.expires_at>clock_timestamp() and l.record_kind=item.kind
+    and l.subject_customer_id is not distinct from item.customer_id and l.contact_key is not distinct from current_contact_key for share;
+  if not found then raise exception 'STALE: This request link is no longer available.'; end if;
+  return item;
+end;
+$$;
+revoke all on function public.app_lock_portal_record(text,uuid) from public,anon,authenticated;
+grant execute on function public.app_lock_portal_record(text,uuid) to service_role;
+
+create function public.app_save_portal_record(p_token_hash text,p_record uuid,p_row jsonb,
+  p_resources uuid[],p_quantity integer,p_credit uuid,p_event jsonb)
+returns public.app_records language plpgsql set search_path=public,pg_catalog as $$
+begin
+  perform public.app_lock_portal_record(p_token_hash,p_record);
+  return public.app_save_record(null,p_row,p_resources,p_quantity,p_credit,p_event);
+end;
+$$;
+revoke all on function public.app_save_portal_record(text,uuid,jsonb,uuid[],integer,uuid,jsonb) from public,anon,authenticated;
+grant execute on function public.app_save_portal_record(text,uuid,jsonb,uuid[],integer,uuid,jsonb) to service_role;
+
 create function public.app_bind_class_notice()
 returns trigger language plpgsql set search_path=public,pg_catalog as $$
 begin
@@ -84,6 +120,10 @@ create function public.app_revoke_customer_access()
 returns trigger language plpgsql set search_path=public,pg_catalog as $$
 begin
   if old.customer_id is distinct from new.customer_id then
+    if exists(select 1 from public.app_payments where record_id=new.id and tender='stripe' and
+      (status='open' or (old.kind='pass' and old.status not in ('ended','cancelled','archived') and provider_subscription is not null))) then
+      raise exception 'PAYMENT: Resolve existing online checkout or subscription billing before changing the customer.';
+    end if;
     delete from public.app_portal_links where record_id=new.id;
     update public.app_messages set status='suppressed',leased_at=null,last_error='Customer changed.'
       where record_id=new.id and recipient_customer_id is not null and status in ('queued','retry','sending');
@@ -104,20 +144,28 @@ for each row execute function public.app_revoke_customer_access();
 -- Bind new member-initiated recurring checkouts to the verified application
 -- account. Existing and ordinary guest checkouts remain operator-assisted.
 alter table public.app_payments add column payer_profile_id uuid references public.app_profiles(id) on delete set null,
-  add column payer_customer_id uuid,add column provider_customer text;
+  add column payer_customer_id uuid,add column provider_customer text,
+  add column checkout_subject_id uuid,add column checkout_contact_key text;
 drop function public.app_begin_payment(uuid,integer,text,integer,text,text);
 create function public.app_begin_payment(p_record uuid,p_version integer,p_purpose text,p_amount integer,
-  p_period text,p_target text,p_payer uuid default null)
+  p_period text,p_target text,p_payer uuid default null,p_portal_token_hash text default null)
 returns public.app_payments language plpgsql set search_path=public,pg_catalog as $$
 declare
   row_data public.app_records;
   result public.app_payments;
+  contact_key text;
 begin
+  if p_portal_token_hash is not null then perform public.app_lock_portal_record(p_portal_token_hash,p_record); end if;
   select * into row_data from public.app_records where id=p_record for update;
   if row_data.id is null or row_data.version<>p_version or row_data.status in ('cancelled','archived','refunded','void','declined','ended')
     or row_data.hold_until<=now() then
     raise exception 'PAYMENT: The record changed or its hold expired. Refresh it before collecting payment.';
   end if;
+  if row_data.kind='enrollment' and (nullif(row_data.data->>'pass','') is not null or
+    exists(select 1 from public.app_credit_uses where enrollment_id=row_data.id)) then
+    raise exception 'PAYMENT: Review the selected member pass before collecting payment.';
+  end if;
+  select public.app_contact_link_key(data) into contact_key from public.app_records where id=row_data.customer_id for share;
   if p_payer is not null then
     perform id from public.app_profiles where id=p_payer and role='customer' and active
       and customer_id=row_data.customer_id and row_data.kind='pass' and p_period in ('month','year') for share;
@@ -126,6 +174,9 @@ begin
   select * into result from public.app_payments
     where record_id=p_record and purpose=p_purpose and status='open' for update;
   if result.id is not null then
+    if result.checkout_contact_key is distinct from coalesce(contact_key,'') or result.checkout_subject_id is distinct from row_data.customer_id then
+      raise exception 'PAYMENT: Resolve the earlier checkout before collecting payment.';
+    end if;
     if result.payer_customer_id is not null and
       (p_payer is null or result.payer_profile_id is distinct from p_payer or result.payer_customer_id is distinct from row_data.customer_id) then
       raise exception 'PAYMENT: The current checkout belongs to the account that started it.';
@@ -138,11 +189,12 @@ begin
   if exists (select 1 from public.app_payments where record_id=p_record and purpose=p_purpose and status='issue') then
     raise exception 'PAYMENT: This charge has already been collected or needs reconciliation.';
   end if;
-  insert into public.app_payments(record_id,purpose,amount,currency,period,target_status,payer_profile_id,payer_customer_id)
+  insert into public.app_payments(record_id,purpose,amount,currency,period,target_status,payer_profile_id,payer_customer_id,
+    checkout_subject_id,checkout_contact_key)
     values(p_record,p_purpose,p_amount,'usd',p_period,p_target,p_payer,
-      case when p_payer is not null then row_data.customer_id end) returning * into result;
+      case when p_payer is not null then row_data.customer_id end,row_data.customer_id,coalesce(contact_key,'')) returning * into result;
   return result;
 end;
 $$;
-revoke all on function public.app_begin_payment(uuid,integer,text,integer,text,text,uuid) from public,anon,authenticated;
-grant execute on function public.app_begin_payment(uuid,integer,text,integer,text,text,uuid) to service_role;
+revoke all on function public.app_begin_payment(uuid,integer,text,integer,text,text,uuid,text) from public,anon,authenticated;
+grant execute on function public.app_begin_payment(uuid,integer,text,integer,text,text,uuid,text) to service_role;

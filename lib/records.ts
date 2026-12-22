@@ -307,11 +307,12 @@ export async function prepareRecord(
   };
 }
 
-export async function writePrepared(db: AdminClient, prepared: Prepared, profile?: Profile, event: RecordData = {}) {
-  return first(must(await db.rpc("app_save_record",{
-    p_actor:profile?.id ?? null,p_row:prepared.row,p_resources:prepared.resources,
-    p_quantity:prepared.quantity,p_credit:prepared.credit,p_event:event,
-  })) as AppRecord | AppRecord[]);
+export async function writePrepared(db: AdminClient, prepared: Prepared, profile?: Profile, event: RecordData = {},
+  portal?:{record:string;hash:string}) {
+  const args={p_row:prepared.row,p_resources:prepared.resources,p_quantity:prepared.quantity,p_credit:prepared.credit,p_event:event};
+  const saved=portal?await db.rpc("app_save_portal_record",{...args,p_record:portal.record,p_token_hash:portal.hash}):
+    await db.rpc("app_save_record",{...args,p_actor:profile?.id??null});
+  return first(must(saved) as AppRecord | AppRecord[]);
 }
 
 export async function saveRecord(draft: RecordDraft, profile: Profile) {

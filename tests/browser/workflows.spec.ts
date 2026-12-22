@@ -418,6 +418,13 @@ testWithGuest("an assigned instructor can check in a named attendee and cannot o
   expect((await guest.request.post("/api/payments/start",{data:{id:seat.id,purpose:"class"}})).status()).toBe(403);
   expect((await guest.request.post("/api/file",{multipart:{id:seat.id,file:{name:"fixture.png",mimeType:"image/png",
     buffer:Buffer.from([137,80,78,71,13,10,26,10])}}})).status()).toBe(403);
+  for (const [route,data] of [["message",{channel:"email",subject:"Synthetic",body:"Synthetic"}],
+    ["payments/refund",{payment:randomUUID()}],["payments/start",{purpose:"class"}]] as const) {
+    const known=await guest.request.post("/api/"+route,{data:{...data,id:seat.id}});
+    const missing=await guest.request.post("/api/"+route,{data:{...data,id:randomUUID()}});
+    expect(known.status()).toBe(403);expect(missing.status()).toBe(403);
+    expect(await known.json()).toEqual(await missing.json());
+  }
   const foreign = await guest.request.post("/api/record",{data:{id:fixture.ids.offer,kind:"enrollment",title:"Foreign record"}});
   const absent = await guest.request.post("/api/record",{data:{id:randomUUID(),kind:"enrollment",title:"Missing record"}});
   expect(foreign.status()).toBe(absent.status());
@@ -576,20 +583,43 @@ test("signed Stripe checkout and billing events converge when delivery order cha
   const started=await page.request.post("/api/payments/start",{data:{id:pass.id,purpose:"membership"}});
   expect(started.ok(),await started.text()).toBeTruthy();
   const {payment}=await started.json();
-  const endId=randomUUID(),refundId=randomUUID(),subscription="sub_test_"+payment,intent="pi_test_"+payment;
-  const terminal={id:subscription,metadata:{payment_id:payment,record_id:pass.id}};
-  const refund={payment_intent:intent,amount_refunded:1000,currency:"usd"};
+  const endId=randomUUID(),refundId=randomUUID(),subscription="sub_test_"+payment,intent="pi_test_"+payment, customer="cus_test_"+payment;
+  const metadata={payment_id:payment,record_id:pass.id};
+  const terminal={id:subscription,metadata,customer};
+  const refund={payment_intent:intent,amount_refunded:1000,currency:"usd",customer};
   expect(await send("customer.subscription.deleted",{...terminal,metadata:{...terminal.metadata,record_id:randomUUID()}})).toBe("unmatched");
   expect(await send("charge.refunded",refund,refundId,timestamp-2)).toBe("pending");
   expect(await send("customer.subscription.deleted",terminal,endId,timestamp-1)).toBe("pending");
-  const complete=await page.request.post("/api/payments/demo",{data:{id:pass.id,payment}});
-  expect(complete.ok(),await complete.text()).toBeTruthy();
+  const invoice="in_test_"+payment;
+  expect(await send("invoice.paid",{id:invoice,billing_reason:"subscription_create",amount_paid:2500,currency:"usd",customer,
+    created:timestamp-3,parent:{subscription_details:{subscription,metadata}},payments:{has_more:false,data:[{status:"paid",amount_paid:2500,
+      currency:"usd",invoice,payment:{type:"payment_intent",payment_intent:intent}}]}})).toBe("pending");
+  expect(await send("checkout.session.completed",{id:"cs_test_"+payment,amount_total:2500,currency:"usd",payment_status:"paid",
+    payment_intent:null,subscription,customer,metadata,client_reference_id:pass.id})).toBe("paid");
   const item=must(await db.from("app_records").select("status,data").eq("id",pass.id).single());
   expect(item).toMatchObject({status:"ended",data:{paid_cents:1500}});
   expect(must(await db.from("app_payments").select("amount,refunded").eq("id",payment).single()))
     .toMatchObject({amount:2500,refunded:1000});
   expect(await send("charge.refunded",refund,refundId,timestamp-2)).toBe("duplicate");
   expect(await send("customer.subscription.deleted",terminal,endId,timestamp-1)).toBe("duplicate");
+
+  const created=await page.request.post("/api/record",{data:{kind:"pass",title:"Synthetic checkout ownership",status:"pending",
+    data:{customer:fixture.ids.member,period:"month",credits:5,amount:"25"}}});
+  expect(created.ok(),await created.text()).toBeTruthy();
+  const original=await created.json() as AppRecord;
+  const open=await page.request.post("/api/payments/start",{data:{id:original.id,purpose:"membership"}});
+  expect(open.ok(),await open.text()).toBeTruthy();
+  const oldPayment=(await open.json()).payment, oldMetadata={payment_id:oldPayment,record_id:original.id};
+  const reassign=()=>page.request.post("/api/record",{data:{id:original.id,kind:"pass",title:original.title,version:original.version,
+    data:{customer:fixture.ids.other}}});
+  expect((await reassign()).status()).toBe(409);
+  expect(await send("checkout.session.expired",{id:"cs_test_"+oldPayment,amount_total:2500,currency:"usd",metadata:oldMetadata})).toBe("void");
+  expect((await reassign()).ok()).toBeTruthy();
+  expect(await send("checkout.session.completed",{id:"cs_test_"+oldPayment,amount_total:2500,currency:"usd",payment_status:"paid",
+    payment_intent:null,subscription:"sub_test_"+oldPayment,customer:"cus_test_"+oldPayment,metadata:oldMetadata,client_reference_id:original.id})).toBe("needs_review");
+  expect(must(await db.from("app_records").select("status,customer_id").eq("id",original.id).single()))
+    .toEqual({status:"pending",customer_id:fixture.ids.other});
+  expect(must(await db.from("app_payments").select("status").eq("id",oldPayment).single())).toEqual({status:"issue"});
 });
 
 testWithGuest("a filtered timetable only submits a visible selected class",async ({page,guest})=>{

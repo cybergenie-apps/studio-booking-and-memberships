@@ -7,12 +7,13 @@ alter table public.app_studio_waivers
 
 drop function public.app_sign_studio_waiver(uuid,text,text,text);
 create function public.app_sign_studio_waiver(p_enrollment uuid,p_customer uuid,p_version integer,
-  p_revision text,p_name text,p_digest text,p_actor uuid default null)
+  p_revision text,p_name text,p_digest text,p_actor uuid default null,p_portal_token_hash text default null)
 returns void language plpgsql set search_path=public,pg_catalog as $$
 declare
   item public.app_records;
   reusable boolean := p_actor is not null;
 begin
+  if p_portal_token_hash is not null then perform public.app_lock_portal_record(p_portal_token_hash,p_enrollment); end if;
   select * into item from public.app_records where id=p_enrollment and kind='enrollment' for update;
   if item.id is null or item.customer_id is null or item.customer_id is distinct from p_customer or
      item.version<>p_version or item.status not in ('payment_due','reserved','waitlisted') or
@@ -38,8 +39,8 @@ begin
   end if;
 end;
 $$;
-revoke all on function public.app_sign_studio_waiver(uuid,uuid,integer,text,text,text,uuid) from public,anon,authenticated;
-grant execute on function public.app_sign_studio_waiver(uuid,uuid,integer,text,text,text,uuid) to service_role;
+revoke all on function public.app_sign_studio_waiver(uuid,uuid,integer,text,text,text,uuid,text) from public,anon,authenticated;
+grant execute on function public.app_sign_studio_waiver(uuid,uuid,integer,text,text,text,uuid,text) to service_role;
 
 create or replace function public.app_studio_waivers_for_enrollments(p_ids uuid[])
 returns table(enrollment_id uuid,signed_enrollment_id uuid,revision text,signed_name text,signed_at timestamptz)

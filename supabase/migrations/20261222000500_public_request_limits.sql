@@ -7,12 +7,13 @@ create index app_intake_source on public.app_intake(source_bucket,created_at) wh
 drop function public.app_create_intake(uuid,text,jsonb,jsonb,uuid[],integer,uuid,text,timestamptz,uuid);
 create function public.app_create_intake(p_key uuid,p_bucket text,p_contact jsonb,p_row jsonb,
   p_resources uuid[],p_quantity integer,p_credit uuid,p_token_hash text,p_token_expires timestamptz,
-  p_actor uuid default null,p_source_bucket text default null)
+  p_actor uuid default null,p_source_bucket text default null,p_pass_token_hash text default null)
 returns public.app_records language plpgsql set search_path=public,pg_catalog as $$
 declare
   found_record public.app_records;
   contact public.app_records;
   saved public.app_records;
+  linked_pass public.app_records;
   requested_member uuid := (p_row->>'customer_id')::uuid;
   site uuid := (p_row->>'location_id')::uuid;
   offer uuid := case when p_row->>'kind'='enrollment' then (p_row->>'parent_id')::uuid
@@ -43,6 +44,13 @@ begin
   update public.app_intake set source_bucket=null where source_bucket is not null and created_at<=cutoff;
   if p_row->>'kind'='enrollment' and offer is not null then
     perform id from public.app_records where id=offer and kind='session' for update;
+  end if;
+  if p_row->>'kind'='enrollment' and nullif(p_row->'data'->>'pass','') is not null then
+    if p_pass_token_hash is null then raise exception 'STALE: Request a fresh pass link.'; end if;
+    linked_pass:=public.app_lock_portal_record(p_pass_token_hash,(p_row->'data'->>'pass')::uuid);
+    if linked_pass.kind<>'pass' or linked_pass.customer_id is distinct from requested_member then
+      raise exception 'CREDIT: Select an active pass for this customer.';
+    end if;
   end if;
   if p_actor is not null then
     select c.* into contact from public.app_profiles p join public.app_records c on c.id=p.customer_id
@@ -80,8 +88,8 @@ begin
   return saved;
 end;
 $$;
-revoke all on function public.app_create_intake(uuid,text,jsonb,jsonb,uuid[],integer,uuid,text,timestamptz,uuid,text) from public,anon,authenticated;
-grant execute on function public.app_create_intake(uuid,text,jsonb,jsonb,uuid[],integer,uuid,text,timestamptz,uuid,text) to service_role;
+revoke all on function public.app_create_intake(uuid,text,jsonb,jsonb,uuid[],integer,uuid,text,timestamptz,uuid,text,text) from public,anon,authenticated;
+grant execute on function public.app_create_intake(uuid,text,jsonb,jsonb,uuid[],integer,uuid,text,timestamptz,uuid,text,text) to service_role;
 
 create function public.app_add_guest_message(p_token_hash text,p_text text)
 returns void language plpgsql set search_path=public,pg_catalog as $$
@@ -92,9 +100,7 @@ begin
   perform pg_advisory_xact_lock(hashtextextended('studio:guest-messages',42));
   item:=public.app_portal_record(p_token_hash);
   if item.id is null then raise exception 'STALE: This request link is no longer available.'; end if;
-  select * into item from public.app_records where id=item.id for update;
-  perform id from public.app_records where id=item.customer_id for share;
-  item:=public.app_portal_record(p_token_hash);
+  item:=public.app_lock_portal_record(p_token_hash,item.id);
   if item.id is null or item.kind not in ('ticket','event','inquiry','request','enrollment')
     or item.status in ('cancelled','refunded','closed','completed','expired') or length(btrim(p_text)) not between 1 and 1500 then
     raise exception 'STALE: This request can no longer receive an update.';

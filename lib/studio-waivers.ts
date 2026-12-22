@@ -23,12 +23,12 @@ export async function studioWaiver(db:AdminClient,row:AppRecord,profile?:Profile
     {signed_name:string;signed_at:string;verified_member:boolean} | null;
 }
 
-export async function acceptStudioWaiver(db:AdminClient,row:AppRecord,name:string,profile?:Profile|null) {
+export async function acceptStudioWaiver(db:AdminClient,row:AppRecord,name:string,portalTokenHash:string,profile?:Profile|null) {
   const terms = stringValue(row.data.waiver_text);
   if (!row.customer_id || !terms || !row.data.waiver_revision) throw new AppError("A signed waiver is unavailable.",409);
   must(await db.rpc("app_sign_studio_waiver",{
     p_enrollment:row.id,p_customer:row.customer_id,p_version:row.version,
     p_revision:stringValue(row.data.waiver_revision),p_name:name,p_actor:isLinkedMember(profile,row)?profile!.id:null,
-    p_digest:createHash("sha256").update(terms).digest("hex"),
+    p_digest:createHash("sha256").update(terms).digest("hex"),p_portal_token_hash:portalTokenHash,
   }));
 }

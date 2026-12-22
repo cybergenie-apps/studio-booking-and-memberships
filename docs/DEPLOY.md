@@ -77,13 +77,13 @@ Before upgrading an existing installation, follow the [recovery guide](RECOVERY.
 
 Historical waiver signatures remain attached to the visits where they were recorded. Ask members to sign while signed in for coverage of future verified visits. Recurring members who start checkout while signed in to their linked account can use self-service billing for that checkout. For older or guest-funded subscriptions, a manager can assist using the subscription controls.
 
-Signed payment events awaiting their matching checkout are reconciled when payment linkage becomes available and during scheduled processing. Review existing payment balances against Stripe before upgrading, especially records requiring reconciliation. Keep the original provider event history for that review.
+Signed payment events awaiting their matching checkout are reconciled when payment linkage becomes available and during scheduled processing. Review existing payment balances and open checkouts against Stripe before upgrading. Resolve an outstanding checkout or active subscription before transferring its record to a different member. Earlier checkouts without confirmed ownership, and older payment-due visits with a selected pass, may need operator reconciliation before new collection. Keep the original provider event history for that review, including initial membership invoices. Older invoices received later can retain their receipts without granting another current credit cycle.
 
 #### Public booking traffic
 
 For an independent studio, public guest processing allows up to 12 new requests per email and trusted Vercel client source, 150 per offer and 300 per installation in a 15-minute window. Signed-in members have their own account limits. Retrying a saved request returns the existing booking. Customer link updates also have a short-window limit.
 
-Confirm the trusted client-address configuration if your installation uses a proxy. The app retains a short-window keyed source fingerprint for the rate limit. Configure appropriate hosting traffic protection for the studio's expected demand before enabling public booking. [Vercel request headers](https://vercel.com/docs/headers/request-headers)
+Confirm the trusted client-address configuration if your installation uses a proxy. The app retains a short-window keyed source fingerprint for the rate limit and clears expired fingerprints during intake and scheduled processing. Configure appropriate hosting traffic protection for the studio's expected demand before enabling public booking. [Vercel request headers](https://vercel.com/docs/headers/request-headers)
 
 #### Configure Twilio
 

@@ -201,6 +201,7 @@ export async function submitIntake(input: IntakeInput,profile?:Profile|null,sour
       p_row:prepared.row,p_resources:prepared.resources,p_quantity:prepared.quantity,p_credit:prepared.credit,
       p_token_hash:tokenHash(token),p_token_expires:new Date(Date.now()+30*86400000).toISOString(),
       p_actor:member?.id??null,p_source_bucket:sourceBucket??null,
+      p_pass_token_hash:mode.pass && input.passToken?tokenHash(input.passToken):null,
     })) as AppRecord | AppRecord[]);
   };
   let row: AppRecord;
@@ -270,11 +271,12 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"wa
   const row = await portalRecord(db,token);
   const entity = entityFor(row.kind);
   const view = await portalView(db,row,profile);
+  const portal={record:row.id,hash:tokenHash(token)};
   if (command === "message" && view.canMessage && text.trim()) {
     if (row.kind === "reservation") {
       const prepared = await prepareRecord(db,{kind:"change_request",title:"Guest change · " + row.title.slice(0,150),
         data:{reservation:row.id,customer:row.customer_id,location:row.location_id,details:text}});
-      await writePrepared(db,prepared,undefined,{origin:"guest"});
+      await writePrepared(db,prepared,undefined,{origin:"guest"},portal);
     } else {
       must(await db.rpc("app_add_guest_message",{p_token_hash:tokenHash(token),p_text:text}));
     }
@@ -285,17 +287,17 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"wa
       status:entity.guestAccept!.to,version:row.version},row);
     prepared.row.data.signed_name = text;
     prepared.row.data.signed_at = new Date().toISOString();
-    await writePrepared(db,prepared,undefined,{origin:"guest",signature:text});
+    await writePrepared(db,prepared,undefined,{origin:"guest",signature:text},portal);
     return {message:labelFor(entity.guestAccept!.to) + "."};
   }
   if (command === "waiver" && view.canWaive && text.trim()) {
-    await acceptStudioWaiver(db,row,text,profile);
+    await acceptStudioWaiver(db,row,text,portal.hash,profile);
     return {message:"Waiver recorded."};
   }
   if (command === "cancel" && view.canCancel) {
     const status = entity.states.includes("cancelled") ? "cancelled" : "archived";
     const prepared = await prepareRecord(db,{kind:row.kind,title:row.title,status,version:row.version},row);
-    await writePrepared(db,prepared,undefined,{origin:"guest",note:text});
+    await writePrepared(db,prepared,undefined,{origin:"guest",note:text},portal);
     return {message:"Cancellation recorded. Any refund will be handled by the business."};
   }
   throw new AppError("This action is no longer available.",409,"STATUS");

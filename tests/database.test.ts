@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash,randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { loadEnvFile } from "node:process";
 import { createClient } from "@supabase/supabase-js";
@@ -127,9 +127,11 @@ console.log("✓ Concurrent capacity, expired-hold reconciliation, and idempoten
 if (definition.slug === "studio-booking") {
   const passId = randomUUID();
   const bookingId = randomUUID();
+  const currentVisit = randomUUID();
   const renewalId = "evt_renewal_" + passId;
   const failedId = "evt_failed_" + passId;
   const delayedId = "evt_delayed_renewal_" + passId;
+  const olderId = "evt_older_renewal_" + passId;
   must(await db.from("app_records").insert({id:passId,kind:"pass",title:"Synthetic membership cycle",status:"active",
     customer_id:fixture.ids.member,data:{credits:5}}));
   must(await db.rpc("app_save_record",{p_actor:null,p_row:{id:bookingId,kind:"enrollment",title:"Synthetic previous-cycle visit",
@@ -148,6 +150,14 @@ if (definition.slug === "studio-booking") {
     assert.equal(period.amount,5000);
     assert.equal(period.provider_intent,next.p_intent);
     assert.deepEqual(must(await db.from("app_credit_uses").select("enrollment_id").eq("pass_id",passId).eq("cycle",1)),[]);
+    must(await db.rpc("app_save_record",{p_actor:null,p_row:{id:currentVisit,kind:"enrollment",title:"Synthetic current-cycle visit",
+      status:"checked_in",version:0,customer_id:fixture.ids.member,data:{pass:passId}},p_credit:passId}));
+    assert.equal(must(await db.rpc("app_apply_payment",{...next,p_event_id:olderId,p_checkout:"renewal:"+olderId,
+      p_intent:"pi_older_"+passId,p_occurred_at:5})),"active");
+    const now=first(must(await db.from("app_records").select("data").eq("id",passId).single()));
+    assert.equal(now.data.credit_cycle,1);
+    assert.equal(first(must(await db.from("app_credit_uses").select("cycle").eq("enrollment_id",currentVisit).single())).cycle,1);
+    assert.equal(now.data.paid_cents,15000);
     assert.equal(must(await db.rpc("app_apply_payment",{...next,p_event_id:failedId,p_category:"renewal_failed",p_occurred_at:20})),"overdue");
     const failed = first(must(await db.from("app_records").select("*").eq("id",passId).single()) as AppRecord|null);
     assert.equal(failed.status,"overdue");
@@ -159,12 +169,43 @@ if (definition.slug === "studio-booking") {
     assert.equal(must(await db.rpc("app_apply_payment",{...next,p_event_id:delayedId,p_checkout:"renewal:"+delayedId,
       p_intent:"pi_delayed_"+passId,p_occurred_at:15})),"duplicate");
   } finally {
-    must(await db.from("app_provider_events").delete().in("id",[renewalId,failedId,delayedId,"renewal:"+renewalId,"renewal:"+delayedId]));
-    must(await db.from("app_records").delete().eq("id",bookingId));
+    must(await db.from("app_provider_events").delete().in("id",[renewalId,failedId,delayedId,olderId,"renewal:"+renewalId,"renewal:"+delayedId,"renewal:"+olderId]));
+    must(await db.from("app_records").delete().in("id",[bookingId,currentVisit]));
     must(await db.from("app_payments").delete().eq("record_id",passId));
     must(await db.from("app_records").delete().eq("id",passId));
   }
   console.log("✓ Recurring membership renewal resets credits and failed billing marks the pass overdue");
+}
+
+{
+  const states:unknown[]=[];
+  for(const reverse of [false,true]) {
+    const id=randomUUID();
+    const receipt="fixture:"+id;
+    const ids=[receipt+":initial",receipt+":refund",receipt+":renewal","renewal:"+receipt];
+    try {
+      must(await db.from("app_records").insert({id,kind:"pass",title:"Synthetic payment order",status:"pending",
+        customer_id:fixture.ids.member,amount_cents:2500,data:{credits:5,period:"month"}}));
+      const charge=first(must(await db.rpc("app_begin_payment",{p_record:id,p_version:1,p_purpose:"membership",p_amount:2500,
+        p_period:"month",p_target:"active"})) as Charge|Charge[]);
+      const common={p_payment:charge.id,p_currency:"usd",p_subscription:"sub_"+id};
+      must(await db.rpc("app_apply_payment",{...common,p_event_id:ids[0],p_category:"paid",p_amount:2500,
+        p_checkout:"cs_"+id,p_intent:"pi_"+id,p_occurred_at:10}));
+      const refund=()=>db.rpc("app_apply_payment",{...common,p_payment:null,p_subscription:null,p_event_id:ids[1],
+        p_category:"refund",p_amount:1000,p_checkout:null,p_intent:"pi_"+id,p_occurred_at:20});
+      const renewal=()=>db.rpc("app_apply_payment",{...common,p_event_id:ids[2],p_category:"renewal",p_amount:2500,
+        p_checkout:ids[3],p_intent:"pi_renewal_"+id,p_occurred_at:30,p_cycle_at:30});
+      if(reverse){must(await renewal());must(await refund());}else{must(await refund());must(await renewal());}
+      const item=first(must(await db.from("app_records").select("status,data").eq("id",id).single()));
+      states.push([item.status,item.data.payment_status,item.data.paid_cents,item.data.credit_cycle]);
+    } finally {
+      must(await db.from("app_provider_events").delete().in("id",ids));
+      must(await db.from("app_payments").delete().eq("record_id",id));
+      must(await db.from("app_records").delete().eq("id",id));
+    }
+  }
+  assert.deepEqual(states,[["active","partial",4000,1],["active","partial",4000,1]]);
+  console.log("✓ Renewal and refund delivery orders converge on the same payment balance");
 }
 
 {
@@ -179,6 +220,9 @@ if (definition.slug === "studio-booking") {
     assert.match((await save(missingId,null,null)).error?.message??"",/CREDIT:/);
     assert.match((await save(wrongId,fixture.ids.other,null)).error?.message??"",/CREDIT:/);
     must(await save(enrollmentId,fixture.ids.member,passId));
+    assert.match((await db.from("app_records").update({customer_id:fixture.ids.other}).eq("id",passId)).error?.message??"",/^CREDIT:/);
+    assert.match((await db.from("app_records").insert({id:missingId,kind:"enrollment",title:"Exhausted pass waitlist",
+      status:"waitlisted",customer_id:fixture.ids.member,data:{pass:passId}})).error?.message??"",/^CREDIT:/);
     assert.deepEqual(must(await db.from("app_records").select("id").in("id",[missingId,wrongId])),[]);
     assert.equal((must(await db.from("app_credit_uses").select("enrollment_id").eq("pass_id",passId))??[]).length,1);
     console.log("✓ Enrollment and pass credit constraints remain atomic");
@@ -186,6 +230,44 @@ if (definition.slug === "studio-booking") {
     must(await db.from("app_records").delete().in("id",[enrollmentId,missingId,wrongId]));
     must(await db.from("app_records").delete().eq("id",passId));
   }
+}
+
+{
+  const customer=randomUUID(), enrollment=randomUUID(), pass=randomUUID(), revision="fixture:1", terms="Synthetic terms";
+  const tokens=[randomUUID(),randomUUID()].map(value=>createHash("sha256").update(value).digest("hex"));
+  const digest=createHash("sha256").update(terms).digest("hex");
+  const expiry=new Date(Date.now()+600000).toISOString();
+  try {
+    must(await db.from("app_records").insert({id:customer,kind:"customer",title:"Synthetic contact",status:"active",data:{email:"old@example.test"}}));
+    must(await db.from("app_records").insert([{id:enrollment,kind:"enrollment",title:"Synthetic visit",status:"reserved",customer_id:customer,
+      data:{waiver_revision:revision,waiver_text:terms}},{id:pass,kind:"pass",title:"Synthetic pass",status:"active",customer_id:customer,data:{credits:2}}]));
+    for(const [id,token] of [[enrollment,tokens[0]],[pass,tokens[1]]]) must(await db.rpc("app_issue_portal_link",{
+      p_record:id,p_version:1,p_token_hash:token,p_expires:expiry,p_purpose:"record"}));
+    must(await db.from("app_records").update({data:{email:"new@example.test"}}).eq("id",customer));
+    const sign=await db.rpc("app_sign_studio_waiver",{p_enrollment:enrollment,p_customer:customer,p_version:1,p_revision:revision,
+      p_name:"Synthetic name",p_digest:digest,p_portal_token_hash:tokens[0]});
+    assert.match(sign.error?.message??"",/^STALE:/);
+    const cancel=await db.rpc("app_save_portal_record",{p_record:enrollment,p_token_hash:tokens[0],p_row:{id:enrollment,kind:"enrollment",
+      title:"Synthetic visit",status:"cancelled",version:1,customer_id:customer},p_resources:[],p_quantity:1,p_credit:null,p_event:{}});
+    assert.match(cancel.error?.message??"",/^STALE:/);
+    const pay=await db.rpc("app_begin_payment",{p_record:pass,p_version:1,p_purpose:"membership",p_amount:1000,p_period:"month",p_target:"active",p_portal_token_hash:tokens[1]});
+    assert.match(pay.error?.message??"",/^STALE:/);
+    const redemption=await db.rpc("app_create_intake",{p_key:randomUUID(),p_bucket:"fixture-revoked-pass",p_contact:{name:"Synthetic",email:"old@example.test"},
+      p_row:{id:randomUUID(),kind:"enrollment",title:"Synthetic visit",status:"reserved",version:0,customer_id:customer,
+        parent_id:fixture.ids.primary,data:{pass,session:fixture.ids.primary}},p_resources:[],p_quantity:1,p_credit:pass,
+      p_token_hash:"unused-fixture",p_token_expires:expiry,p_pass_token_hash:tokens[1]});
+    assert.match(redemption.error?.message??"",/^STALE:/);
+    assert.deepEqual(must(await db.from("app_studio_waivers").select("enrollment_id").eq("enrollment_id",enrollment)),[]);
+    const fresh=createHash("sha256").update(randomUUID()).digest("hex");
+    must(await db.rpc("app_issue_portal_link",{p_record:enrollment,p_version:1,p_token_hash:fresh,p_expires:expiry,p_purpose:"record"}));
+    must(await db.rpc("app_sign_studio_waiver",{p_enrollment:enrollment,p_customer:customer,p_version:1,p_revision:revision,
+      p_name:"Synthetic name",p_digest:digest,p_portal_token_hash:fresh}));
+    assert.equal(first(must(await db.from("app_studio_waivers").select("signed_name").eq("enrollment_id",enrollment).single())).signed_name,"Synthetic name");
+  } finally {
+    must(await db.from("app_records").delete().in("id",[enrollment,pass]));
+    must(await db.from("app_records").delete().eq("id",customer));
+  }
+  console.log("✓ Guest mutations recheck the current grant inside their transaction");
 }
 
 {

@@ -16,7 +16,7 @@ import { paymentPurposes, type Profile } from "@/lib/model";
 import { exportRecords, fileDownload, importRecords, inviteTeam, processScheduledRecords, publishUpdates,
   recordDetails, shareRecord, teamDirectory, uploadFile } from "@/lib/operations";
 import { beginCheckout, completeDemoPayment, handleStripeWebhook, manageSubscription, refundPayment } from "@/lib/payments";
-import { assertOperator, defaultZone, definition, listWorkspace, recordById, saveRecord, visibleRecord } from "@/lib/records";
+import { assertManager, assertOperator, defaultZone, definition, listWorkspace, recordById, saveRecord, visibleRecord } from "@/lib/records";
 import { AppError, draftSchema, intakeSchema, parse, uuid } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
@@ -188,6 +188,7 @@ async function handlePost(request:Request, path:string[]) {
       return appResponse(await shareRecord(profile,body.id));
     }
     case "message": {
+      assertOperator(profile);
       const body = parse(z.object({id:uuid,channel:z.enum(["sms","email"]),subject:z.string().trim().min(1).max(150),
         body:z.string().trim().min(1).max(3200),link:z.boolean().default(true),due:z.iso.datetime({offset:true}).optional()}),input);
       const row = await recordById(admin(),body.id);
@@ -205,6 +206,7 @@ async function handlePost(request:Request, path:string[]) {
     case "payments/offline": return appResponse(await offlinePayment(input,profile),201);
     case "payments/offline/reverse": return appResponse(await reverseOfflinePayment(input,profile));
     case "payments/refund": {
+      assertManager(profile);
       const body = parse(z.object({id:uuid,payment:uuid,amount:z.number().int().positive().optional()}),input);
       return appResponse(await refundPayment(await recordById(admin(),body.id),body.payment,body.amount,profile));
     }

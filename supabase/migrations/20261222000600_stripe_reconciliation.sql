@@ -5,7 +5,7 @@ create table public.app_stripe_pending_events (
   id text primary key,
   payment_id uuid,
   record_id uuid,
-  category text not null check(category in ('paid','expired','refund','renewal','renewal_failed','subscription_ended')),
+  category text not null check(category in ('paid','expired','refund','initial_invoice','renewal','renewal_failed','subscription_ended')),
   amount integer not null,
   currency text not null,
   checkout text,
@@ -13,6 +13,7 @@ create table public.app_stripe_pending_events (
   subscription text,
   provider_customer text,
   occurred_at bigint not null,
+  cycle_at bigint,
   last_attempt_at timestamptz,
   last_error_code text,
   received_at timestamptz not null default now()
@@ -32,8 +33,14 @@ declare
   locked_parent uuid;
   state text;
   paid_total integer;
+  has_refund boolean;
   priority integer;
   update_state boolean;
+  advance_cycle boolean;
+  billing_cycle bigint;
+  contact_key text;
+  wrong_owner boolean;
+  stale_checkout boolean;
 begin
   select * into incoming from public.app_stripe_pending_events where id=p_id for update;
   if incoming.id is null then return 'duplicate'; end if;
@@ -54,23 +61,46 @@ begin
   if item.kind='enrollment' and item.parent_id is distinct from locked_parent then return 'pending'; end if;
   select * into pay from public.app_payments where id=pay.id for update;
   if pay.id is null or item.id is null then return 'unmatched'; end if;
+  wrong_owner:=(pay.checkout_contact_key is not null and pay.checkout_subject_id is distinct from item.customer_id) or
+    (pay.payer_customer_id is not null and pay.payer_customer_id is distinct from item.customer_id);
 
   if incoming.category='refund' then
     if pay.paid_at is null or pay.provider_intent is null then return 'pending'; end if;
     if pay.provider_intent is distinct from incoming.intent or incoming.currency<>pay.currency
-      or incoming.amount<pay.refunded or incoming.amount>pay.amount then return 'unmatched'; end if;
+      or incoming.amount<pay.refunded or incoming.amount>pay.amount or
+      (incoming.provider_customer is not null and pay.provider_customer is not null and incoming.provider_customer<>pay.provider_customer)
+      then return 'unmatched'; end if;
     update public.app_payments set refunded=incoming.amount,
       status=case when incoming.amount=amount then 'refunded' else status end where id=pay.id;
-    select coalesce(sum(amount-refunded),0)::integer into paid_total from public.app_payments
-      where record_id=item.id and status in ('paid','refunded');
-    update public.app_records set data=data||jsonb_build_object('paid_cents',paid_total,
-      'payment_status',case when exists(select 1 from public.app_payments where record_id=item.id and status='issue') then 'needs_review'
-        when item.kind='pass' and item.status='ended' then 'ended'
-        when paid_total=0 then 'refunded' else 'partial' end),
-      version=version+1,updated_at=now() where id=item.id;
+    if not wrong_owner then
+      select coalesce(sum(amount-refunded),0)::integer into paid_total from public.app_payments
+        where record_id=item.id and status in ('paid','refunded');
+      update public.app_records set data=data||jsonb_build_object('paid_cents',paid_total,
+        'payment_status',case when exists(select 1 from public.app_payments where record_id=item.id and status='issue') then 'needs_review'
+          when item.kind='pass' and item.status='ended' then 'ended'
+          when item.kind='pass' and item.status='paused' then 'paused'
+          when item.kind='pass' and item.status='overdue' then 'failed'
+          when paid_total=0 then 'refunded' else 'partial' end),
+        version=version+1,updated_at=now() where id=item.id;
+    end if;
     insert into public.app_events(record_id,type,detail) values
       (item.id,'payment_refunded',jsonb_build_object('amount',incoming.amount,'payment',pay.id));
     return 'refunded';
+  end if;
+
+  -- Subscription-mode Checkout doesn't carry the first invoice's intent.
+  -- Link the signed initial invoice to the original receipt, never a new one.
+  if incoming.category='initial_invoice' then
+    if pay.period is null or incoming.subscription is null or incoming.intent is null or incoming.checkout is null
+      or incoming.checkout not like 'initial:%' then return 'unmatched'; end if;
+    if pay.provider_subscription is null or pay.paid_at is null then return 'pending'; end if;
+    if pay.provider_subscription<>incoming.subscription or incoming.amount<>pay.amount or incoming.currency<>pay.currency or
+      (pay.provider_customer is not null and incoming.provider_customer is distinct from pay.provider_customer) or
+      (pay.provider_intent is not null and pay.provider_intent<>incoming.intent) or
+      exists(select 1 from public.app_payments where provider_intent=incoming.intent and id<>pay.id) then return 'unmatched'; end if;
+    update public.app_payments set provider_intent=incoming.intent,provider_customer=coalesce(provider_customer,incoming.provider_customer)
+      where id=pay.id;
+    return 'linked';
   end if;
 
   if incoming.category in ('renewal','renewal_failed','subscription_ended') then
@@ -79,6 +109,7 @@ begin
     if pay.provider_subscription<>incoming.subscription then return 'unmatched'; end if;
     if (incoming.provider_customer is not null and pay.provider_customer is not null and incoming.provider_customer<>pay.provider_customer)
       or (incoming.category<>'subscription_ended' and incoming.currency<>pay.currency) then return 'unmatched'; end if;
+    if wrong_owner then return 'pending'; end if;
     if incoming.category='renewal' then
       if incoming.currency<>pay.currency or incoming.amount<0 or incoming.checkout is null
         or incoming.checkout not like 'renewal:%' then return 'unmatched'; end if;
@@ -88,28 +119,41 @@ begin
         on conflict do nothing;
       if not found then return 'duplicate'; end if;
       if incoming.amount>0 then
-        insert into public.app_payments(record_id,purpose,amount,currency,status,provider_checkout,provider_intent,paid_at)
+        insert into public.app_payments(record_id,purpose,amount,currency,status,provider_checkout,provider_intent,paid_at,
+          checkout_subject_id,checkout_contact_key,provider_customer)
           values(item.id,'membership',incoming.amount,incoming.currency,'paid',incoming.checkout,incoming.intent,
-            case when incoming.occurred_at>0 then to_timestamp(incoming.occurred_at) else now() end);
+            case when incoming.occurred_at>0 then to_timestamp(incoming.occurred_at) else now() end,
+            item.customer_id,coalesce(pay.checkout_contact_key,''),incoming.provider_customer);
       end if;
+      select coalesce(sum(amount-refunded),0)::integer,coalesce(bool_or(refunded>0),false) into paid_total,has_refund
+        from public.app_payments where record_id=item.id and status in ('paid','refunded');
     end if;
     state:=case when incoming.category='renewal' then 'active'
       when incoming.category='subscription_ended' then 'ended' else 'overdue' end;
     priority:=case when incoming.category='renewal' then 2 when incoming.category='subscription_ended' then 3 else 1 end;
+    billing_cycle:=coalesce(incoming.cycle_at,incoming.occurred_at);
+    advance_cycle:=incoming.category='renewal' and item.status not in ('cancelled','archived','ended') and
+      billing_cycle>coalesce((item.data->>'last_credit_invoice_at')::bigint,
+        case when coalesce((item.data->>'credit_cycle')::integer,0)>0 then (item.data->>'last_billing_timestamp')::bigint end, -1);
     update_state:=item.status not in ('cancelled','archived','ended') and
-      (incoming.category='subscription_ended' or incoming.occurred_at>coalesce((item.data->>'last_billing_timestamp')::bigint,0)
-        or (incoming.occurred_at=coalesce((item.data->>'last_billing_timestamp')::bigint,0)
-          and priority>=coalesce((item.data->>'last_billing_priority')::integer,0)));
+      (incoming.category='subscription_ended' or billing_cycle>(item.data->>'last_billing_cycle_at')::bigint or
+        ((item.data->>'last_billing_cycle_at' is null or billing_cycle=(item.data->>'last_billing_cycle_at')::bigint) and
+          (incoming.occurred_at>coalesce((item.data->>'last_billing_timestamp')::bigint,0) or
+            (incoming.occurred_at=coalesce((item.data->>'last_billing_timestamp')::bigint,0)
+              and priority>=coalesce((item.data->>'last_billing_priority')::integer,0)))));
     if update_state or incoming.category='renewal' then
       update public.app_records set
         status=case when update_state and (status<>'paused' or state='ended') then state else status end,
         data=data || case when update_state then jsonb_build_object('payment_status',case
-          when incoming.category='renewal' then 'paid' when state='ended' then 'ended' else 'failed' end,
+          when state='ended' then 'ended' when item.status='paused' then 'paused' when state='overdue' then 'failed'
+          when exists(select 1 from public.app_payments where record_id=item.id and status='issue') then 'needs_review'
+          when has_refund and paid_total=0 then 'refunded' when has_refund then 'partial' else 'paid' end,
           'last_billing_amount',incoming.amount,'last_billing_at',now(),
-          'last_billing_timestamp',greatest(incoming.occurred_at,coalesce((data->>'last_billing_timestamp')::bigint,0)),
-          'last_billing_priority',priority) else '{}'::jsonb end
-          || case when incoming.category='renewal' then jsonb_build_object('credit_cycle',
-            coalesce((data->>'credit_cycle')::integer,0)+1) else '{}'::jsonb end,
+          'last_billing_timestamp',incoming.occurred_at,
+          'last_billing_priority',priority,'last_billing_cycle_at',billing_cycle) else '{}'::jsonb end
+          || case when incoming.category='renewal' then jsonb_build_object('paid_cents',paid_total) else '{}'::jsonb end
+          || case when advance_cycle then jsonb_build_object('credit_cycle',
+            coalesce((data->>'credit_cycle')::integer,0)+1,'last_credit_invoice_at',billing_cycle) else '{}'::jsonb end,
         version=version+1,updated_at=now() where id=item.id;
     end if;
     insert into public.app_events(record_id,type,detail)
@@ -127,19 +171,25 @@ begin
   if incoming.category<>'paid' then return 'unmatched'; end if;
   if pay.status not in ('open','void') then return 'already_processed'; end if;
   if pay.payer_customer_id is not null and pay.provider_customer is null then return 'pending'; end if;
+  select public.app_contact_link_key(data) into contact_key from public.app_records where id=item.customer_id for share;
+  stale_checkout:=wrong_owner or pay.checkout_contact_key is distinct from coalesce(contact_key,'');
   perform id from public.app_records where id in (
     select resource_id from public.app_allocations where record_id=item.id
   ) order by id for update;
-  if pay.status='void' or incoming.amount<>pay.amount or incoming.currency<>pay.currency
+  if stale_checkout or pay.status='void' or incoming.amount<>pay.amount or incoming.currency<>pay.currency
     or (pay.period is not null and incoming.subscription is null)
     or (pay.payer_customer_id is not null and pay.provider_customer is distinct from incoming.provider_customer)
     or item.data->>'payment_status'='needs_review'
+    or (item.kind='enrollment' and (nullif(item.data->>'pass','') is not null or
+      exists(select 1 from public.app_credit_uses where enrollment_id=item.id)))
     or item.status in ('cancelled','archived','expired','refunded','void','declined','ended') or item.hold_until<=clock_timestamp() then
     update public.app_payments set status='issue',provider_checkout=incoming.checkout,provider_intent=incoming.intent,
       provider_subscription=incoming.subscription,provider_customer=coalesce(provider_customer,incoming.provider_customer),
       paid_at=now() where id=pay.id;
-    update public.app_records set data=data||'{"payment_status":"needs_review"}',
-      version=version+1,updated_at=now() where id=item.id;
+    if not wrong_owner then
+      update public.app_records set data=data||'{"payment_status":"needs_review"}',
+        version=version+1,updated_at=now() where id=item.id;
+    end if;
     insert into public.app_events(record_id,type,detail) values
       (item.id,'payment_needs_review',jsonb_build_object('payment',pay.id,'received',incoming.amount));
     return 'needs_review';
@@ -207,6 +257,7 @@ begin
         select 1 from public.app_payments p where (e.payment_id=p.id or
           (e.payment_id is null and e.category='refund' and e.intent=p.provider_intent))
           and (case when e.category='refund' then p.paid_at is not null and p.provider_intent is not null
+            when e.category='initial_invoice' then p.provider_subscription is not null and p.paid_at is not null
             when e.category in ('renewal','renewal_failed','subscription_ended') then
               (p.provider_subscription is not null and p.status in ('paid','refunded')) or p.period is null
             when e.category='paid' then p.payer_customer_id is null or p.provider_customer is not null
@@ -225,7 +276,7 @@ grant execute on function public.app_reconcile_stripe_pending(integer) to servic
 drop function public.app_apply_payment(text,uuid,text,integer,text,text,text,text,bigint);
 create function public.app_apply_payment(p_event_id text,p_payment uuid,p_category text,p_amount integer,
   p_currency text,p_checkout text,p_intent text,p_subscription text,p_occurred_at bigint default 0,
-  p_record uuid default null,p_provider_customer text default null)
+  p_record uuid default null,p_provider_customer text default null,p_cycle_at bigint default null)
 returns text language plpgsql set search_path=public,pg_catalog as $$
 declare
   result text;
@@ -233,15 +284,15 @@ begin
   perform pg_advisory_xact_lock(hashtextextended('studio:stripe-reconciliation',42));
   if exists(select 1 from public.app_provider_events where provider='stripe' and id=p_event_id) then return 'duplicate'; end if;
   insert into public.app_stripe_pending_events(id,payment_id,record_id,category,amount,currency,checkout,intent,
-    subscription,occurred_at,provider_customer)
-    values(p_event_id,p_payment,p_record,p_category,p_amount,p_currency,p_checkout,p_intent,p_subscription,p_occurred_at,p_provider_customer)
+    subscription,occurred_at,provider_customer,cycle_at)
+    values(p_event_id,p_payment,p_record,p_category,p_amount,p_currency,p_checkout,p_intent,p_subscription,p_occurred_at,p_provider_customer,p_cycle_at)
     on conflict do nothing;
   result:=public.app_finish_stripe_event(p_event_id);
-  if result in ('paid','needs_review','active','overdue','ended') then
+  if result in ('paid','needs_review','linked','active','overdue','ended') then
     perform public.app_reconcile_stripe_pending(25);
   end if;
   return result;
 end;
 $$;
-revoke all on function public.app_apply_payment(text,uuid,text,integer,text,text,text,text,bigint,uuid,text) from public,anon,authenticated;
-grant execute on function public.app_apply_payment(text,uuid,text,integer,text,text,text,text,bigint,uuid,text) to service_role;
+revoke all on function public.app_apply_payment(text,uuid,text,integer,text,text,text,text,bigint,uuid,text,bigint) from public,anon,authenticated;
+grant execute on function public.app_apply_payment(text,uuid,text,integer,text,text,text,text,bigint,uuid,text,bigint) to service_role;

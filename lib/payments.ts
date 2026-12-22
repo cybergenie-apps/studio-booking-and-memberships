@@ -4,7 +4,7 @@ import { admin, appOrigin, first, integrationsMode, must } from "./database";
 import { allowedPayments,isBillingPayer } from "./payment-rules";
 import { assertManager, assertReader, entityFor, recordById } from "./records";
 import { AppError,uuid } from "./validation";
-import { portalRecord } from "./intake";
+import { portalRecord,tokenHash } from "./intake";
 import { isLinkedMember,isOperator } from "./model";
 
 function stripeClient() {
@@ -27,9 +27,9 @@ async function authorizedRecord(id: string | undefined, token: string | undefine
   const db = admin();
   if (token) return portalRecord(db,token);
   if (!id || !profile) throw new AppError("Open a customer link or sign in.",401);
+  if (!isOperator(profile) && profile.role!=="customer") throw new AppError("This account cannot collect payments.",403);
   const target = await recordById(db,id);
   assertReader(profile,target);
-  if (!isOperator(profile) && profile.role!=="customer") throw new AppError("This account cannot collect payments.",403);
   return target;
 }
 
@@ -59,6 +59,7 @@ export async function beginCheckout(
   const charge = first(must(await db.rpc("app_begin_payment",{
     p_record:row.id,p_version:row.version,p_purpose:rule.purpose,p_amount:rule.amount,
     p_period:period,p_target:rule.target ?? null,p_payer:payer?.id??null,
+    p_portal_token_hash:input.token?tokenHash(input.token):null,
   })) as Charge | Charge[]);
   let providerCustomer=charge.provider_customer;
   if (charge.payer_profile_id && !providerCustomer) {
@@ -104,6 +105,7 @@ type PaymentEvent = {
   subscription: string | null;
   providerCustomer: string|null;
   timestamp: number;
+  cycleAt?:number|null;
 };
 
 async function applyPaymentEvent(id: string, payload: PaymentEvent) {
@@ -111,7 +113,7 @@ async function applyPaymentEvent(id: string, payload: PaymentEvent) {
   return must(await db.rpc("app_apply_payment",{
     p_event_id:id,p_payment:payload.payment,p_category:payload.category,p_amount:payload.amount,
     p_currency:payload.currency,p_checkout:payload.checkout,p_intent:payload.intent,p_subscription:payload.subscription,p_occurred_at:payload.timestamp,
-    p_record:payload.record,p_provider_customer:payload.providerCustomer,
+    p_record:payload.record,p_provider_customer:payload.providerCustomer,p_cycle_at:payload.cycleAt??null,
   })) as string;
 }
 
@@ -155,7 +157,8 @@ export async function handleStripeWebhook(raw: string, signature: string) {
   if (event.type === "invoice.paid" || event.type === "invoice.payment_failed") {
     const invoice = event.data.object;
     const details = invoice.parent?.subscription_details;
-    if (!details || invoice.billing_reason !== "subscription_cycle") return "ignored";
+    const firstInvoice=invoice.billing_reason==="subscription_create" && event.type==="invoice.paid";
+    if (!details || (!firstInvoice && invoice.billing_reason !== "subscription_cycle")) return "ignored";
     const subscription = identifier(details.subscription);
     const target=metadataTarget(details.metadata);
     if (!target || !subscription) return "ignored";
@@ -163,12 +166,13 @@ export async function handleStripeWebhook(raw: string, signature: string) {
     if(event.type==="invoice.paid"&&invoice.amount_paid>0) {
       const payments=invoice.payments && !invoice.payments.has_more?invoice.payments.data:
         integrationsMode()==="live"?(await stripeClient().invoicePayments.list({invoice:invoice.id,status:"paid",limit:20})).data:[];
-      const paid=payments.filter(row=>row.status==="paid"&&row.amount_paid===invoice.amount_paid&&row.payment.type==="payment_intent");
+      const paid=payments.filter(row=>row.status==="paid"&&row.amount_paid===invoice.amount_paid&&row.currency===invoice.currency&&
+        identifier(row.invoice)===invoice.id&&row.payment.type==="payment_intent");
       if(paid.length===1)periodIntent=identifier(paid[0].payment.payment_intent??null);
     }
-    return applyPaymentEvent(event.id,{...empty,...target,subscription,checkout:"renewal:"+invoice.id,intent:periodIntent,
-      category:event.type === "invoice.paid" ? "renewal" : "renewal_failed",
-      amount:invoice.amount_paid,currency:invoice.currency,providerCustomer:identifier(invoice.customer)});
+    return applyPaymentEvent(event.id,{...empty,...target,subscription,checkout:(firstInvoice?"initial:":"renewal:")+invoice.id,intent:periodIntent,
+      category:firstInvoice?"initial_invoice":event.type === "invoice.paid" ? "renewal" : "renewal_failed",
+      amount:invoice.amount_paid,currency:invoice.currency,providerCustomer:identifier(invoice.customer),cycleAt:invoice.created||empty.timestamp});
   }
   if (event.type === "customer.subscription.deleted") {
     const sub = event.data.object;
@@ -188,14 +192,25 @@ export async function completeDemoPayment(input: {payment:string;id?:string;toke
   if (payment.payer_customer_id && !isBillingPayer(row,payment,profile)) {
     throw new AppError("Use the account that started this checkout.",403,"ACCESS");
   }
+  const now=Math.floor(Date.now()/1000), intent="pi_test_"+payment.id, subscription="sub_test_"+payment.id;
+  const metadata={payment_id:payment.id,record_id:row.id};
   const raw = JSON.stringify({
-    id:"evt_demo_"+payment.id,type:"checkout.session.completed",created:Math.floor(Date.now()/1000),
+    id:"evt_demo_"+payment.id,type:"checkout.session.completed",created:now,
     data:{object:{id:"cs_test_"+payment.id,amount_total:payment.amount,currency:"usd",payment_status:"paid",
-      payment_intent:"pi_test_"+payment.id,subscription:payment.period ? "sub_test_"+payment.id : null,
-      customer:payment.provider_customer??null,client_reference_id:row.id,metadata:{payment_id:payment.id,record_id:row.id}}},
+      payment_intent:payment.period?null:intent,subscription:payment.period?subscription:null,
+      customer:payment.provider_customer??null,client_reference_id:row.id,metadata}},
   });
   const signature = stripeClient().webhooks.generateTestHeaderString({payload:raw,secret:webhookSecret()});
-  return {result:await handleStripeWebhook(raw,signature)};
+  const result=await handleStripeWebhook(raw,signature);
+  if (payment.period) {
+    const invoice="in_test_"+payment.id;
+    const paid=JSON.stringify({id:"evt_initial_"+payment.id,type:"invoice.paid",created:now,data:{object:{id:invoice,created:now,
+      billing_reason:"subscription_create",amount_paid:payment.amount,currency:"usd",customer:payment.provider_customer??null,
+      parent:{subscription_details:{subscription,metadata}},payments:{has_more:false,data:[{status:"paid",amount_paid:payment.amount,
+        currency:"usd",invoice,payment:{type:"payment_intent",payment_intent:intent}}]}}}});
+    await handleStripeWebhook(paid,stripeClient().webhooks.generateTestHeaderString({payload:paid,secret:webhookSecret()}));
+  }
+  return {result};
 }
 
 export async function refundPayment(record: AppRecord,paymentId:string,requested:number | undefined,profile:Profile) {
@@ -212,7 +227,8 @@ export async function refundPayment(record: AppRecord,paymentId:string,requested
   const mode = integrationsMode();
   if (mode === "demo") {
     const raw = JSON.stringify({id:"evt_refund_"+charge.id+"_"+(charge.refunded+amount),type:"charge.refunded",created:Math.floor(Date.now()/1000),
-      data:{object:{amount_refunded:charge.refunded+amount,payment_intent:charge.provider_intent,currency:charge.currency}}});
+      data:{object:{amount_refunded:charge.refunded+amount,payment_intent:charge.provider_intent,currency:charge.currency,
+        customer:charge.provider_customer??null}}});
     const signature = stripeClient().webhooks.generateTestHeaderString({payload:raw,secret:webhookSecret()});
     return {status:await handleStripeWebhook(raw,signature)};
   }

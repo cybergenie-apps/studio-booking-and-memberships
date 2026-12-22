@@ -60,6 +60,8 @@ test("deposit and balance rules use posted payments and exclude expired holds", 
   const row = {status:"accepted",amount_cents:1500,hold_until:null,data:{deposit:300,paid_cents:300}};
   assert.deepEqual(allowedPayments(entity,row).map(({amount})=>amount),[1200]);
   assert.equal(allowedPayments(entity,{...row,hold_until:"2000-01-01T00:00:00Z"}).length,0);
+  const enrollment={payments:[{purpose:"class",label:"Drop-in",states:["payment_due"],amount:"full"}]} satisfies Pick<Entity,"payments">;
+  assert.equal(allowedPayments(enrollment,{...row,status:"payment_due",data:{pass:"legacy-pass"}}).length,0);
 });
 test("billing self-service requires the original linked payer and provider customer",()=>{
   const member:Profile={id:"account",name:"Member",role:"customer",active:true,customer_id:"member",location_id:null};

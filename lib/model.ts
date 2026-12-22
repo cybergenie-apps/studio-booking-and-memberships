@@ -82,7 +82,7 @@ export type Charge = {
   payer_profile_id?:string|null;
   payer_customer_id?:string|null;
   provider_customer?:string|null;
-  checkout_url: string | null;
+  checkout_url?: string | null;
   refunded: number;
   tender?: "stripe"|"cash"|"check"|"bank"|"other";
   reference?: string | null;
