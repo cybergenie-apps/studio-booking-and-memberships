@@ -322,6 +322,7 @@ console.log("✓ Legacy renewal ordering preserves known cycles and retains ambi
       p_name:"Synthetic name",p_digest:digest,p_portal_token_hash:fresh}));
     assert.equal(first(must(await db.from("app_studio_waivers").select("signed_name").eq("enrollment_id",enrollment).single())).signed_name,"Synthetic name");
   } finally {
+    must(await db.from("app_studio_waivers").delete().eq("enrollment_id",enrollment));
     must(await db.from("app_records").delete().in("id",[enrollment,pass]));
     must(await db.from("app_records").delete().eq("id",customer));
   }
