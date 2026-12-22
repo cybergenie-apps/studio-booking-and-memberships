@@ -124,7 +124,7 @@ Open **Import studio records**, choose Mindbody, Momence or Walla, and upload an
 
 Set **Automatically offer open seats** on a class. Scheduled processing checks the original queue order and promotes the next eligible member. Valid passes hold the seat and paid bookings receive a payment window.
 
-Use **Team access** to invite an instructor, then link the account to an instructor record. The instructor can open assigned sessions, see the roster and check in attendees. Changing a class’s time, instructor, or room, or canceling it, updates that occurrence and queues one email for each affected registration with an email address. The editor previews the affected roster before save. **Activity** shows the notice count so staff can follow up with the rest of the roster.
+Use **Team access** to invite an instructor, then link the account to an instructor record. The instructor can open assigned sessions, see the roster and check in attendees. Changing a future class’s time, instructor, or room, or canceling it, updates that occurrence and queues one email for each affected registration with an email address. A booked class can move to an available time at its current studio. Resolve the roster before moving it to another studio, and keep the original schedule for recorded attendance. The editor previews the affected roster before save. **Activity** shows the notice count so staff can follow up with the rest of the roster.
 
 ## Timetable, front desk and members
 

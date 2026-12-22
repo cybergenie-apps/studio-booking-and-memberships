@@ -167,6 +167,37 @@ if (definition.slug === "studio-booking") {
   }
 }
 
+{
+  const classId=randomUUID(), firstId=randomUUID(), nextId=randomUUID();
+  const shifted=(value:string)=>new Date(Date.parse(value)+86400000).toISOString();
+  const slot=(version:number,starts_at:string,ends_at:string)=>({id:classId,kind:"session",title:"Synthetic movable class",
+    status:"open",version,starts_at,ends_at,location_id:fixture.ids.site,data:{capacity:4}});
+  const visit=(id:string)=>({id,kind:"enrollment",title:"Synthetic class registration",status:"reserved",version:0,
+    customer_id:fixture.ids.member,parent_id:classId,location_id:fixture.ids.site,
+    starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,data:{session:classId}});
+  try {
+    must(await db.rpc("app_save_record",{p_actor:null,p_row:slot(0,fixture.unusedAt,fixture.unusedEnd)}));
+    must(await db.rpc("app_save_record",{p_actor:null,p_row:visit(firstId),p_resources:[classId]}));
+    const [move,book]=await Promise.all([
+      db.rpc("app_save_record",{p_actor:null,p_row:slot(1,shifted(fixture.unusedAt),shifted(fixture.unusedEnd))}),
+      db.rpc("app_save_record",{p_actor:null,p_row:visit(nextId),p_resources:[classId]}),
+    ]);
+    assert.equal(move.error,null,move.error?.message);
+    if (book.error) assert.match(book.error.message,/STALE:/);
+    const seats=must(await db.from("app_allocations").select("starts_at,ends_at").eq("resource_id",classId))??[];
+    assert.equal(seats.length,book.error?1:2);
+    for (const seat of seats) {
+      assert.equal(new Date(seat.starts_at).toISOString(),shifted(fixture.unusedAt));
+      assert.equal(new Date(seat.ends_at).toISOString(),shifted(fixture.unusedEnd));
+    }
+    console.log("✓ Occupied class moves and concurrent reservations use one schedule");
+  } finally {
+    must(await db.from("app_messages").delete().in("record_id",[firstId,nextId]));
+    must(await db.from("app_records").delete().in("id",[firstId,nextId]));
+    must(await db.from("app_records").delete().eq("id",classId));
+  }
+}
+
 const ownerId = (JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {owner:string}).owner;
 const offlineId = randomUUID();
 const invoice = first(must(await db.from("app_records").insert({kind:"invoice",title:"Synthetic offline payment test",

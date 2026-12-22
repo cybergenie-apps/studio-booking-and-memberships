@@ -689,6 +689,58 @@ test("an instructor-only occurrence change queues one notice and stays on that r
   await page.screenshot({path:"artifacts/class-roster-notice.png",animations:"disabled",fullPage:true});
 });
 
+test("an occupied future class moves its roster and holds only to an available time",async ({page})=>{
+  const {admin,must,integrationsMode}=await import("../../lib/database");
+  expect(integrationsMode()).toBe("demo");
+  const db=admin();
+  await signIn(page);
+  const location=fixture.ids.site;
+  const shift=(value:string,days:number)=>new Date(Date.parse(value)+days*86400000).toISOString();
+  async function create(kind:string,title:string,status:string,data:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:{kind,title,status,data}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const room=await create("room","Rescheduling room","active",{location,capacity:1,guest_capacity:8});
+  const pass=await create("pass","Rescheduling pack","active",{customer:fixture.ids.member,credits:2});
+  const session=await create("session","Occupied class","open",{location,room:room.id,capacity:4,amount:"20",
+    starts_at:shift(fixture.unusedAt,14),ends_at:shift(fixture.unusedEnd,14)});
+  const conflict=await create("session","Unavailable room slot","open",{location,room:room.id,capacity:4,
+    starts_at:shift(fixture.unusedAt,15),ends_at:shift(fixture.unusedEnd,15)});
+  const reserved=await create("enrollment","Pass reservation","reserved",{session:session.id,customer:fixture.ids.member,pass:pass.id});
+  const held=await create("enrollment","Held reservation","payment_due",{session:session.id,customer:fixture.ids.other});
+  const waiting=await create("enrollment","Waiting registration","waitlisted",{session:session.id,customer:fixture.ids.member});
+  const move=(version:number,starts_at:string,ends_at:string,site=location)=>page.request.post("/api/record",{data:{
+    id:session.id,kind:session.kind,title:session.title,version,data:{starts_at,ends_at,location:site}}});
+  expect((await move(session.version,conflict.starts_at!,conflict.ends_at!)).status()).toBe(409);
+  const begins=shift(fixture.unusedAt,16),finishes=shift(fixture.unusedEnd,16);
+  const moved=await move(session.version,begins,finishes);
+  expect(moved.ok(),await moved.text()).toBeTruthy();
+  const latest=await moved.json() as AppRecord;
+  expect((await move(session.version,begins,finishes)).status()).toBe(409);
+  expect((await move(latest.version,begins,finishes,fixture.ids.remote)).status()).toBe(409);
+  const children=must(await db.from("app_records").select("id,starts_at,ends_at,hold_until,status,version").eq("parent_id",session.id))!;
+  expect(children).toHaveLength(3);
+  for (const child of children) {
+    expect(new Date(child.starts_at).toISOString()).toBe(begins);
+    expect(new Date(child.ends_at).toISOString()).toBe(finishes);
+  }
+  expect(children.find(row=>row.id===held.id)?.hold_until).toBe(held.hold_until);
+  const allocations=must(await db.from("app_allocations").select("record_id,starts_at,ends_at,expires_at").eq("resource_id",session.id))!;
+  expect(allocations).toHaveLength(2);
+  for (const allocation of allocations) expect(new Date(allocation.starts_at).toISOString()).toBe(begins);
+  expect(allocations.find(row=>row.record_id===held.id)?.expires_at).toBe(held.hold_until);
+  expect((must(await db.from("app_credit_uses").select("enrollment_id").eq("pass_id",pass.id))??[])).toEqual([{enrollment_id:reserved.id}]);
+  const notices=must(await db.from("app_messages").select("record_id").in("record_id",[reserved.id,held.id,waiting.id])
+    .like("dedup_key","studio-session:%"))!;
+  expect(notices.map(row=>row.record_id).sort()).toEqual([reserved.id,held.id,waiting.id].sort());
+  const attendance=children.find(row=>row.id===reserved.id)!;
+  const check=await page.request.post("/api/record",{data:{id:reserved.id,kind:reserved.kind,title:reserved.title,
+    version:attendance.version,status:"checked_in"}});
+  expect(check.ok(),await check.text()).toBeTruthy();
+  expect((await move(latest.version,shift(fixture.unusedAt,17),shift(fixture.unusedEnd,17))).status()).toBe(409);
+});
+
 test("standalone vendor pricing and member files preview and import twice without duplicates",async ({page})=>{
   await signIn(page);
   const formats=[

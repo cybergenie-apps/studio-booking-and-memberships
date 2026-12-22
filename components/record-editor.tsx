@@ -218,7 +218,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
         {record?.kind==="session" && (operator || profile.role==="instructor")?
           <StudioRoster session={record} records={records}
             previewChange={record.status!=="cancelled"&&status==="cancelled"?"cancellation":
-              ["starts_at","ends_at","instructor","room"].some(key=>data[key]!==beginning(entity,record)[key])?"class change":""}
+              ["starts_at","ends_at","instructor","room","location"].some(key=>data[key]!==beginning(entity,record)[key])?"class change":""}
             onOpen={onOpen} reload={reload} zone={timeZone}/>:null}
         {profile.role==="instructor" && record?.kind==="enrollment" && record.status==="reserved" ?
           <button className="button primary" type="button" disabled={busy} onClick={async()=>{
