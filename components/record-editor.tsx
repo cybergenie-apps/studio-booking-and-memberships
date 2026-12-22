@@ -232,7 +232,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
             </div>
           </li>)}</ol>:<p className="muted">{detail?"No activity yet.":"Loading activity…"}</p>}
         </section>
-        {profile.role!=="customer" ? <section className="pad-divider">
+        {operator || profile.role==="vendor" ? <section className="pad-divider">
           <h3>Attachments</h3>
           {detail?.files.length ? <div className="attachment-list">{detail.files.map((file)=><a className="button subtle small" href={"/api/file?id="+file.id}
             key={file.id}><Glyph name="download" size={16}/>{file.filename}</a>)}</div>:<p className="muted">No attachments yet.</p>}

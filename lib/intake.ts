@@ -1,11 +1,11 @@
-import { acceptStudioWaiver,isLinkedMember,studioWaiver } from "./studio-waivers";
+import { acceptStudioWaiver,studioWaiver } from "./studio-waivers";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
-import { labelFor, numberValue, stringValue } from "./model";
+import { isLinkedMember,labelFor, numberValue, stringValue } from "./model";
 import { admin, first, must, type AdminClient } from "./database";
-import { assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
+import { assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, e164, type IntakeInput } from "./validation";
-import { allowedPayments } from "./payment-rules";
+import { allowedPayments,isBillingPayer } from "./payment-rules";
 
 export const tokenHash = (token: string) => createHash("sha256").update(token).digest("hex");
 export const newToken = () => randomBytes(32).toString("base64url");
@@ -64,21 +64,26 @@ export async function publicCatalog() {
 
 export async function portalRecord(db: AdminClient, token: string) {
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new AppError("This link is missing or expired.",404,"NOT_FOUND");
-  const link = must(await db.from("app_portal_links").select("record_id").eq("token_hash",tokenHash(token))
-    .gt("expires_at",new Date().toISOString()).maybeSingle()) as {record_id:string}|null;
-  if (!link) throw new AppError("This link is missing or expired. Ask the business for a new link.",404,"NOT_FOUND");
-  return recordById(db,link.record_id);
+  const result=must(await db.rpc("app_portal_record",{p_token_hash:tokenHash(token)})) as AppRecord|AppRecord[]|null;
+  const row=Array.isArray(result)?result[0]:result;
+  if (!row?.id) throw new AppError("This link is missing or expired. Ask the business for a new link.",404,"NOT_FOUND");
+  return row;
+}
+
+export async function issuePortalLink(db:AdminClient,row:AppRecord,token:string,expires:string,purpose:"record"|"member"|"notice") {
+  must(await db.rpc("app_issue_portal_link",{p_record:row.id,p_version:row.version,p_token_hash:tokenHash(token),
+    p_expires:expires,p_purpose:purpose}));
 }
 
 export async function createPortalLink(profile: Profile, id: string) {
+  assertOperator(profile);
   const db = admin();
   const row = await recordById(db,id);
   assertReader(profile,row);
-  if (profile.role === "vendor") throw new AppError("A manager can share a customer link.",403,"ACCESS");
   if (entityFor(row.kind).section !== "operations") throw new AppError("Choose a workflow record to share.");
   const token = newToken();
   const expires = new Date(Date.now() + 30*86400000).toISOString();
-  must(await db.from("app_portal_links").insert({token_hash:tokenHash(token),record_id:row.id,expires_at:expires}));
+  await issuePortalLink(db,row,token,expires,"record");
   return {url:"/portal/" + token,expires};
 }
 
@@ -217,6 +222,13 @@ export async function portalView(db: AdminClient, row: AppRecord, profile?:Profi
     data.waiver_name=signedWaiver?.signed_name ?? null;
     data.waiver_scope=linkedMember?"member":"visit";
   }
+  let canManageBilling=false;
+  if (row.kind==="pass" && linkedMember && !expired && ["active","overdue","paused"].includes(row.status)) {
+    const charge=must(await db.from("app_payments").select("payer_profile_id,payer_customer_id,provider_customer")
+      .eq("record_id",row.id).not("provider_subscription","is",null).eq("status","paid")
+      .order("created_at",{ascending:false}).limit(1).maybeSingle());
+    canManageBilling=!!charge && isBillingPayer(row,charge,profile);
+  }
   return {
     id:row.id,kind:row.kind,title:row.title,status:expired ? "expired" : row.status,amount_cents:row.amount_cents,
     paid_cents:numberValue(row.data.paid_cents),hold_until:row.hold_until,starts_at:row.starts_at,ends_at:row.ends_at,data,
@@ -229,6 +241,7 @@ export async function portalView(db: AdminClient, row: AppRecord, profile?:Profi
     canWaive:row.kind==="enrollment" && ["payment_due","reserved","waitlisted"].includes(row.status) &&
       !!row.data.waiver_text && (!signedWaiver || linkedMember &&
         (!signedWaiver.verified_member || row.data.member_association_verified!==true)) && !expired,
+    canManageBilling,
     payments:expired ? [] : allowedPayments(entity,row).map(({purpose,label,amount}) => ({purpose,label,amount})),
   };
 }

@@ -1,5 +1,5 @@
 import { admin, appOrigin, integrationsMode, must } from "./database";
-import { newToken, tokenHash } from "./intake";
+import { issuePortalLink, newToken, tokenHash } from "./intake";
 import type { AppRecord, MessageRow, Profile } from "./model";
 import { labelFor, stringValue } from "./model";
 import { assertOperator, assertReader, definition, recordById } from "./records";
@@ -37,14 +37,11 @@ export async function queueMessage(
     }
   }
   if (token) {
-    must(await db.from("app_portal_links").insert({
-      token_hash: tokenHash(token),
-      record_id: row.id,
-      expires_at: new Date(Date.now() + 30 * 86400000).toISOString(),
-    }));
+    await issuePortalLink(db,row,token,new Date(Date.now()+30*86400000).toISOString(),"notice");
   }
   const fields = {record_id:row.id,channel:input.channel,recipient,subject:input.subject,body:body.slice(0,4000),
-    due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null};
+    due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null,
+    recipient_customer_id:row.customer_id,portal_token_hash:token?tokenHash(token):null};
   if (input.dedup) must(await db.from("app_messages").upsert(fields,{onConflict:"dedup_key",ignoreDuplicates:true}));
   else must(await db.from("app_messages").insert(fields));
   return {status:"queued"};
@@ -91,11 +88,24 @@ type Delivery = {
 
 async function deliver(job: MessageRow): Promise<Delivery | null> {
   const db = admin();
+  let contact:AppRecord|null=null;
+  if (job.recipient_customer_id || job.channel==="sms" || job.portal_token_hash || job.studio_portal_token) {
+    const record=await recordById(db,job.record_id);
+    if (!record.customer_id || job.recipient_customer_id && job.recipient_customer_id!==record.customer_id) {
+      return {status:"suppressed",id:null};
+    }
+    contact=await recordById(db,record.customer_id);
+    const recipient=job.channel==="email"?stringValue(contact.data.email).trim().toLowerCase():e164(stringValue(contact.data.phone));
+    if (!recipient || recipient!==job.recipient.toLowerCase()) return {status:"suppressed",id:null};
+    if (job.portal_token_hash) {
+      const result=must(await db.rpc("app_portal_record",{p_token_hash:job.portal_token_hash})) as AppRecord|AppRecord[]|null;
+      const linked=Array.isArray(result)?result[0]:result;
+      if (linked?.id!==record.id) return {status:"suppressed",id:null};
+    }
+  }
   if (job.channel === "sms") {
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",job.recipient).eq("active",true).maybeSingle());
-    const record = await recordById(db,job.record_id);
-    const contact = record.customer_id && await recordById(db,record.customer_id);
-    if (blocked || !contact || contact.data.sms_consent !== true || e164(stringValue(contact.data.phone)) !== job.recipient) {
+    if (blocked || !contact || contact.data.sms_consent !== true) {
       return {status:"suppressed",id:null};
     }
   }

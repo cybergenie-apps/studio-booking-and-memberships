@@ -19,16 +19,19 @@ export async function recordDetails(profile:Profile,id:string) {
   const db = admin();
   const row = await recordById(db,id);
   assertReader(profile,row);
-  const files = must(await db.from("app_files").select("id,filename,mime,created_at")
-    .eq("record_id",id).order("created_at",{ascending:false}).limit(30)) as FileRow[];
   if (profile.role === "customer") return {view:await portalView(db,row,profile),files:[],events:[],messages:[],payments:[]};
+  const files = profile.role==="instructor"?[]:must(await db.from("app_files").select("id,filename,mime,created_at")
+    .eq("record_id",id).order("created_at",{ascending:false}).limit(30)) as FileRow[];
   let eventQuery = db.from("app_events").select("id,actor_id,type,detail,created_at").eq("record_id",id);
   if (profile.role === "vendor" || profile.role==="instructor") eventQuery = eventQuery.in("type",["created","status_changed","updated"]);
   const events = must(await eventQuery.order("id",{ascending:false}).limit(30)) as EventRow[];
-  if (profile.role === "vendor" || profile.role==="instructor") return {files,events,messages:[],payments:[]};
+  if (profile.role==="instructor") return {files,events:events.map(event=>({...event,
+    detail:{from:event.detail.from,to:event.detail.to}})),messages:[],payments:[]};
+  if (profile.role === "vendor") return {files,events,messages:[],payments:[]};
   const [messageResult,paymentResult,creditResult] = await Promise.all([
     db.from("app_messages").select("*").eq("record_id",id).order("created_at",{ascending:false}).limit(20),
-    db.from("app_payments").select("*").eq("record_id",id).order("created_at",{ascending:false}).limit(20),
+    db.from("app_payments").select("id,record_id,purpose,amount,currency,status,target_status,period,tender,reference,recorded_by,provider_checkout,provider_intent,provider_subscription,checkout_url,refunded,paid_at,created_at")
+      .eq("record_id",id).order("created_at",{ascending:false}).limit(20),
     db.from("app_credit_uses").select("pass_id").eq("pass_id",id).eq("cycle",row.data.credit_cycle ?? 0),
   ]);
   return {files,events,messages:must(messageResult) as MessageRow[],
@@ -81,7 +84,7 @@ export async function uploadFile(file:File,id:string|undefined,profile:Profile|u
       throw new AppError("This request is closed to photo uploads.",403);
     }
   } else {
-    if (!id || !profile || profile.role === "customer") throw new AppError("You do not have upload access.",403);
+    if (!id || !profile || (!isOperator(profile) && profile.role!=="vendor")) throw new AppError("You do not have upload access.",403);
     row = await recordById(db,id);
     assertReader(profile,row);
   }
@@ -99,10 +102,11 @@ export async function uploadFile(file:File,id:string|undefined,profile:Profile|u
 }
 
 export async function fileDownload(profile:Profile,id:string) {
+  if (!isOperator(profile) && profile.role!=="vendor") throw new AppError("File not found.",404);
   const db = admin();
   const file = must(await db.from("app_files").select("record_id,path,filename").eq("id",id).maybeSingle()) as
     {record_id:string;path:string;filename:string}|null;
-  if (!file || profile.role === "customer") throw new AppError("File not found.",404);
+  if (!file) throw new AppError("File not found.",404);
   assertReader(profile,await recordById(db,file.record_id));
   const {signedUrl} = first(must(await db.storage.from("app-files").createSignedUrl(file.path,90,{download:file.filename})));
   return signedUrl;

@@ -414,6 +414,14 @@ testWithGuest("an assigned instructor can check in a named attendee and cannot o
   await signIn(guest,email);
   expect((await guest.request.get("/api/record?id="+fixture.ids.offer)).status()).toBe(404);
   expect((await guest.request.get("/api/business-report?from=2026-10-01&through=2026-12-31")).status()).toBe(403);
+  expect((await guest.request.post("/api/share",{data:{id:seat.id}})).status()).toBe(403);
+  expect((await guest.request.post("/api/payments/start",{data:{id:seat.id,purpose:"class"}})).status()).toBe(403);
+  expect((await guest.request.post("/api/file",{multipart:{id:seat.id,file:{name:"fixture.png",mimeType:"image/png",
+    buffer:Buffer.from([137,80,78,71,13,10,26,10])}}})).status()).toBe(403);
+  const foreign = await guest.request.post("/api/record",{data:{id:fixture.ids.offer,kind:"enrollment",title:"Foreign record"}});
+  const absent = await guest.request.post("/api/record",{data:{id:randomUUID(),kind:"enrollment",title:"Missing record"}});
+  expect(foreign.status()).toBe(absent.status());
+  expect(await foreign.json()).toEqual(await absent.json());
   await guest.goto("/workspace?record="+session.id);
   await expect(dialog(guest).getByText("Avery Morgan",{exact:true})).toBeVisible();
   await dialog(guest).getByRole("button",{name:"Check in",exact:true}).click();
@@ -448,6 +456,7 @@ testWithGuest("a signed waiver revision follows repeat visits across the roster 
   const repeatClass=await session("Repeat mobility class",2);
   const second=await book("Casey’s repeat visit",repeatClass.id);
   await signIn(guest,email);
+  expect((await guest.request.post("/api/share",{data:{id:first.id}})).status()).toBe(403);
   const share=await guest.request.post("/api/member/item",{data:{id:first.id}});
   expect(share.ok(),await share.text()).toBeTruthy();
   await guest.goto((await share.json()).url);
@@ -483,6 +492,65 @@ testWithGuest("a signed waiver revision follows repeat visits across the roster 
   await expect(dialog(page).getByText(/Waiver signed/).first()).toBeVisible();
   await dialog(page).getByRole("heading",{name:"Waiver history",exact:true}).scrollIntoViewIfNeeded();
   await page.screenshot({path:"artifacts/member-waiver-history.png",animations:"disabled",fullPage:true});
+});
+
+testWithGuest("customer links and queued customer notices follow the current record",async ({page,guest})=>{
+  await signIn(page);
+  const {admin,must,integrationsMode}=await import("../../lib/database");
+  expect(integrationsMode()).toBe("demo");
+  const db=admin();
+  async function create(kind:string,title:string,status:string,data:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:{kind,title,status,data}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  async function change(row:AppRecord,data:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:{id:row.id,kind:row.kind,title:row.title,version:row.version,data}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const member=await create("customer","First contact","active",{email:uniqueEmail("link-member")});
+  const next=await create("customer","Second contact","active",{email:uniqueEmail("link-next")});
+  const sale=await create("sale","Synthetic sale","open",{customer:member.id,amount:"10"});
+  async function share() {
+    const response=await page.request.post("/api/share",{data:{id:sale.id}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return ((await response.json()).url as string).split("/").at(-1)!;
+  }
+  const first=await share();
+  const notice=await page.request.post("/api/message",{data:{id:sale.id,channel:"email",subject:"Booking update",
+    body:"A synthetic customer update.",link:true}});
+  expect(notice.ok(),await notice.text()).toBeTruthy();
+  expect((await guest.request.get("/api/portal?token="+first)).ok()).toBeTruthy();
+  await change(member,{email:uniqueEmail("corrected")});
+  expect((await guest.request.get("/api/portal?token="+first)).status()).toBe(404);
+  const second=await share();
+  expect((await guest.request.get("/api/portal?token="+second)).ok()).toBeTruthy();
+  await change(sale,{customer:next.id});
+  expect((await guest.request.get("/api/portal?token="+second)).status()).toBe(404);
+  expect((await guest.request.get("/api/portal?token="+await share())).ok()).toBeTruthy();
+  const jobs=must(await db.from("app_messages").select("status").eq("record_id",sale.id).eq("subject","Booking update"));
+  expect(jobs).toEqual([{status:"suppressed"}]);
+});
+
+testWithGuest("recurring billing self-service belongs to the linked checkout account",async ({page,guest})=>{
+  await signIn(page);
+  const response=await page.request.post("/api/record",{data:{kind:"pass",title:"Synthetic recurring pass",status:"pending",
+    data:{customer:fixture.ids.member,period:"month",credits:5,amount:"25"}}});
+  expect(response.ok(),await response.text()).toBeTruthy();
+  const pass=await response.json() as AppRecord;
+  await signIn(guest,fixture.guestEmail);
+  const link=await guest.request.post("/api/member/item",{data:{id:pass.id}});
+  expect(link.ok()).toBeTruthy();
+  const token=((await link.json()).url as string).split("/").at(-1)!;
+  const started=await guest.request.post("/api/payments/start",{data:{token,purpose:"membership"}});
+  expect(started.ok(),await started.text()).toBeTruthy();
+  const {payment}=await started.json();
+  expect((await guest.request.post("/api/payments/demo",{data:{token,payment}})).ok()).toBeTruthy();
+  const billing=await guest.request.post("/api/payments/subscription",{data:{token,command:"portal"}});
+  expect(billing.ok(),await billing.text()).toBeTruthy();
+  await signIn(guest,fixture.otherEmail);
+  expect((await guest.request.post("/api/payments/subscription",{data:{token,command:"portal"}})).status()).toBe(403);
 });
 
 testWithGuest("guest enrollment and waiver evidence stay scoped to the attendee",async ({page,guest})=>{

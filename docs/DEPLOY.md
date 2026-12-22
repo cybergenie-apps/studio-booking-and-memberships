@@ -71,6 +71,12 @@ For a first install, create a new Supabase project. The migration files in `supa
 6. Confirm a staff login, an unrelated user's denied access, the main public-to-workspace workflow, and storage access before go-live. Use a test recipient you control, a Stripe test card, and a test phone number with consent to verify your own provider accounts. A successful local test does not establish live provider delivery. Confirm Vercel logs for cron and use the record's Customer tools tab to see accepted or failed notifications.
 7. Follow the [recovery guide](RECOVERY.md) to back up the database and private attachments and rehearse a restore before upgrading. Rotate server secrets in the provider dashboards and the deployed environment. Keep preview and production keys separate.
 
+#### Upgrade customer access and waiver records
+
+Before upgrading an existing installation, follow the [recovery guide](RECOVERY.md) and arrange a time to reissue outstanding customer links. Previously issued links and pending messages containing them are retired by the migration. Operator staff can create fresh links from Customer tools. Linked members can open records from their signed-in workspace.
+
+Historical waiver signatures remain attached to the visits where they were recorded. Ask members to sign while signed in for coverage of future verified visits. Recurring members who start checkout while signed in to their linked account can use self-service billing for that checkout. For older or guest-funded subscriptions, a manager can assist using the subscription controls.
+
 #### Configure Twilio
 
 1. Use a number you control in the Twilio account for this installation. Set the E.164 number in `TWILIO_PHONE_NUMBER` and its owning account SID in `TWILIO_ACCOUNT_SID`. For business texts, complete the applicable sender registration. For U.S. 10DLC, associate the number with the Messaging Service for the approved campaign. [Twilio sender registration](https://www.twilio.com/docs/messaging/compliance/a2p-10dlc)

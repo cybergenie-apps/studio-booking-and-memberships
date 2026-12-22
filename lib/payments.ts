@@ -1,10 +1,11 @@
 import Stripe from "stripe";
 import type { AppRecord, Charge, PaymentPurpose, Profile } from "./model";
 import { admin, appOrigin, first, integrationsMode, must } from "./database";
-import { allowedPayments } from "./payment-rules";
+import { allowedPayments,isBillingPayer } from "./payment-rules";
 import { assertManager, assertReader, entityFor, recordById } from "./records";
 import { AppError } from "./validation";
 import { portalRecord } from "./intake";
+import { isLinkedMember,isOperator } from "./model";
 
 function stripeClient() {
   const key = integrationsMode() === "demo" ? "sk_test_local" : process.env.STRIPE_SECRET_KEY;
@@ -28,7 +29,7 @@ async function authorizedRecord(id: string | undefined, token: string | undefine
   if (!id || !profile) throw new AppError("Open a customer link or sign in.",401);
   const target = await recordById(db,id);
   assertReader(profile,target);
-  if (profile.role === "vendor") throw new AppError("Vendors cannot collect payments.",403);
+  if (!isOperator(profile) && profile.role!=="customer") throw new AppError("This account cannot collect payments.",403);
   return target;
 }
 
@@ -46,10 +47,26 @@ export async function beginCheckout(
   const db = admin();
   const stripe = stripeClient();
   if (mode !== "demo") webhookSecret();
+  const payer=period && row.kind==="pass" && isLinkedMember(profile,row)?profile:undefined;
+  let payerEmail:string|undefined;
+  if (payer && mode==="live") {
+    const account=await db.auth.admin.getUserById(payer.id);
+    if (account.error || !account.data.user?.email_confirmed_at || !account.data.user.email) {
+      throw new AppError("Confirm your account email or ask the studio to help with billing.",403,"ACCESS");
+    }
+    payerEmail=account.data.user.email;
+  }
   const charge = first(must(await db.rpc("app_begin_payment",{
     p_record:row.id,p_version:row.version,p_purpose:rule.purpose,p_amount:rule.amount,
-    p_period:period,p_target:rule.target ?? null,
+    p_period:period,p_target:rule.target ?? null,p_payer:payer?.id??null,
   })) as Charge | Charge[]);
+  let providerCustomer=charge.provider_customer;
+  if (charge.payer_profile_id && !providerCustomer) {
+    providerCustomer=mode==="demo"?"cus_demo_"+charge.id:(await stripe.customers.create({
+      email:payerEmail,metadata:{payment_id:charge.id},
+    },{idempotencyKey:"cybergenie-payer-"+charge.id})).id;
+    must(await db.from("app_payments").update({provider_customer:providerCustomer}).eq("id",charge.id).is("provider_customer",null));
+  }
   if (mode === "demo") return {payment:charge.id,amount:charge.amount,mode:"demo" as const,url:null};
   if (charge.checkout_url) return {payment:charge.id,amount:charge.amount,mode:"stripe" as const,url:charge.checkout_url};
   const returnTo = appOrigin() + (input.token ? "/portal/" + input.token : "/workspace?record=" + row.id);
@@ -60,6 +77,7 @@ export async function beginCheckout(
     cancel_url:returnTo,
     metadata:chargeMetadata,
     client_reference_id:row.id,
+    ...(providerCustomer?{customer:providerCustomer}:{}),
     ...(period ? {subscription_data:{metadata:chargeMetadata}} : {
       payment_intent_data:{metadata:chargeMetadata},
     }),
@@ -157,6 +175,9 @@ export async function completeDemoPayment(input: {payment:string;id?:string;toke
   const db = admin();
   const payment = first(must(await db.from("app_payments").select("*").eq("id",input.payment)
     .eq("record_id",row.id).maybeSingle()) as Charge|null);
+  if (payment.payer_customer_id && !isBillingPayer(row,payment,profile)) {
+    throw new AppError("Use the account that started this checkout.",403,"ACCESS");
+  }
   const raw = JSON.stringify({
     id:"evt_demo_"+payment.id,type:"checkout.session.completed",created:Math.floor(Date.now()/1000),
     data:{object:{id:"cs_test_"+payment.id,amount_total:payment.amount,currency:"usd",payment_status:"paid",
@@ -215,11 +236,12 @@ export async function manageSubscription(
   if (mode !== "live" && mode !== "demo") throw new AppError("Payments are disabled.",503);
   const next = {pause:"paused",resume:"active",cancel:"ended",portal:row.status}[input.command];
   if (input.command === "portal") {
+    if (!isBillingPayer(row,charge,profile)) throw new AppError("Contact the studio for billing assistance.",403,"ACCESS");
     if (mode === "demo") return {status:"demo",url:null};
     const stripe = stripeClient();
     const sub = await stripe.subscriptions.retrieve(providerId);
     const customer = identifier(sub.customer);
-    if (!customer) throw new AppError("The subscription has no Stripe customer.",502);
+    if (!customer || customer!==charge.provider_customer) throw new AppError("Contact the studio for billing assistance.",403,"ACCESS");
     const portal = await stripe.billingPortal.sessions.create({customer,
       return_url:appOrigin() + (input.token ? "/portal/"+input.token : "/workspace?record="+row.id)});
     return {status:"opened",url:portal.url};

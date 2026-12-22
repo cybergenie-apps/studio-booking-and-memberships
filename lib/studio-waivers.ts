@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { must,type AdminClient } from "./database";
 import type { AppRecord,Profile } from "./model";
-import { stringValue } from "./model";
+import { isLinkedMember,stringValue } from "./model";
 import { AppError } from "./validation";
 
 type Signature={enrollment_id:string;signed_enrollment_id:string;revision:string;signed_name:string;signed_at:string};
@@ -10,10 +10,6 @@ export async function studioEnrollmentWaivers(db:AdminClient,ids:string[]) {
   const signatures=await Promise.all(batches.map(async batch=>
     must(await db.rpc("app_studio_waivers_for_enrollments",{p_ids:batch})) as Signature[]));
   return new Map(signatures.flat().map(row=>[row.enrollment_id,row]));
-}
-
-export function isLinkedMember(profile:Profile|null|undefined,row:AppRecord) {
-  return profile?.role==="customer" && !!profile.customer_id && profile.customer_id===row.customer_id;
 }
 
 export async function studioWaiver(db:AdminClient,row:AppRecord,profile?:Profile|null) {

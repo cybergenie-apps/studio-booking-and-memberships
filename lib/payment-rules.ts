@@ -1,4 +1,4 @@
-import type { AppRecord, Entity } from "./model";
+import type { AppRecord, Charge, Entity, Profile } from "./model";
 import { numberValue } from "./model";
 
 export function allowedPayments(entity: Pick<Entity,"payments">, record: Pick<AppRecord,"data"|"status"|"hold_until"|"amount_cents">) {
@@ -11,4 +11,10 @@ export function allowedPayments(entity: Pick<Entity,"payments">, record: Pick<Ap
       : Math.max(0,record.amount_cents - collected);
     return {...rule,amount};
   }).filter((rule) => rule.amount > 0);
+}
+
+export function isBillingPayer(row:Pick<AppRecord,"customer_id">,charge:Pick<Charge,"payer_profile_id"|"payer_customer_id"|"provider_customer">,
+  profile?:Profile|null) {
+  return !!row.customer_id && profile?.role==="customer" && profile.customer_id===row.customer_id
+    && charge.payer_customer_id===row.customer_id && charge.payer_profile_id===profile.id && !!charge.provider_customer;
 }

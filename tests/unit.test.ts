@@ -3,8 +3,8 @@ import { weeklySlots } from "../lib/weekly-sessions";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { definition } from "../lib/definition";
-import type { AppDefinition, Entity } from "../lib/model";
-import { allowedPayments } from "../lib/payment-rules";
+import type { AppDefinition, Entity, Profile } from "../lib/model";
+import { allowedPayments,isBillingPayer } from "../lib/payment-rules";
 import { csvCell, readCsv } from "../lib/csv";
 import { e164, localInput, moneyCents, normalizeDraft, toInstant, totalAmount } from "../lib/validation";
 
@@ -60,6 +60,15 @@ test("deposit and balance rules use posted payments and exclude expired holds", 
   const row = {status:"accepted",amount_cents:1500,hold_until:null,data:{deposit:300,paid_cents:300}};
   assert.deepEqual(allowedPayments(entity,row).map(({amount})=>amount),[1200]);
   assert.equal(allowedPayments(entity,{...row,hold_until:"2000-01-01T00:00:00Z"}).length,0);
+});
+test("billing self-service requires the original linked payer and provider customer",()=>{
+  const member:Profile={id:"account",name:"Member",role:"customer",active:true,customer_id:"member",location_id:null};
+  const pass={customer_id:"member"};
+  const payment={payer_profile_id:member.id,payer_customer_id:member.customer_id,provider_customer:"cus_fixture"};
+  assert.equal(isBillingPayer(pass,payment,member),true);
+  assert.equal(isBillingPayer(pass,payment,{...member,id:"different-account"}),false);
+  assert.equal(isBillingPayer(pass,payment,undefined),false);
+  assert.equal(isBillingPayer(pass,{...payment,provider_customer:null},member),false);
 });
 test("phone numbers normalize country codes for transactional consent", () => {
   assert.equal(e164("(415) 555-0101"),"+14155550101");

@@ -125,12 +125,12 @@ export async function prepareRecord(
   profile?: Profile,
 ): Promise<Prepared> {
   const entity = entityFor(draft.kind);
+  if (profile && previous) assertReader(profile,previous);
   const status = draft.status ?? previous?.status ?? entity.states[0];
   if (!entity.states.includes(status) || (previous && !allowedStates(entity,previous.status).includes(status))) {
     throw new AppError("This status change is not available.",409,"STATUS");
   }
   if (profile) {
-    if (previous) assertReader(profile,previous);
     if (profile.role==="instructor") {
       if (!previous || previous.kind!=="enrollment" || previous.assignee_id!==profile.id || status!=="checked_in" ||
         Object.keys(draft.data??{}).length>0 || draft.title!==previous.title) {
@@ -309,6 +309,7 @@ export async function writePrepared(db: AdminClient, prepared: Prepared, profile
 export async function saveRecord(draft: RecordDraft, profile: Profile) {
   const db = admin();
   const previous = draft.id ? await recordById(db,draft.id) : undefined;
+  if (previous) assertReader(profile,previous);
   if (previous && previous.kind !== draft.kind) throw new AppError("This record type cannot change.");
   if (previous && draft.version === undefined) throw new AppError("Refresh this record before changing it.",409,"STALE");
   const prepared = await prepareRecord(db,draft,previous,profile);

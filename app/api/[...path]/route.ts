@@ -109,7 +109,7 @@ async function doAuth(input:unknown) {
 }
 
 async function permitCheckout(input:{id?:string;token?:string}):Promise<Profile|undefined> {
-  return input.token ? undefined : actor();
+  return input.token ? (await optionalActor() ?? undefined) : actor();
 }
 
 async function handlePost(request:Request, path:string[]) {
