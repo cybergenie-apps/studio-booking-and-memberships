@@ -8,7 +8,7 @@ import { weeklySlots } from "../../lib/weekly-sessions";
 
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
   ids:Record<string,string>;vendor:string;ownerEmail:string;vendorEmail:string;guestEmail:string;
-  otherEmail:string;password:string;unusedAt:string;unusedEnd:string;
+  otherEmail:string;scopedEmail:string;password:string;unusedAt:string;unusedEnd:string;
 };
 const zone = "America/Los_Angeles";
 const dialog = (page:Page) => page.getByRole("dialog");
@@ -432,7 +432,14 @@ testWithGuest("a signed waiver revision follows repeat visits across the roster 
     return await response.json() as AppRecord;
   }
   const waiver=await make("waiver","Studio visit policy","active",{location,body:"Wear studio socks and follow the instructor’s safety guidance."});
-  const member=await make("customer","Casey Finch","active",{location,email:uniqueEmail("casey")});
+  const email=uniqueEmail("casey");
+  const member=await make("customer","Casey Finch","active",{location,email});
+  const {admin,must,integrationsMode}=await import("../../lib/database");
+  expect(integrationsMode()).toBe("demo");
+  const db=admin();
+  const account=await db.auth.admin.createUser({email,password:fixture.password,email_confirm:true});
+  expect(account.error).toBeNull();
+  must(await db.from("app_profiles").insert({id:account.data.user!.id,name:member.title,role:"customer",customer_id:member.id}));
   const time=(value:string,days:number)=>new Date(Date.parse(value)+days*86400000).toISOString();
   const session=async (title:string,day:number)=>make("session",title,"open",{location,waiver:waiver.id,capacity:6,
     starts_at:time(fixture.unusedAt,day),ends_at:time(fixture.unusedEnd,day)});
@@ -440,7 +447,8 @@ testWithGuest("a signed waiver revision follows repeat visits across the roster 
   const first=await book("Casey’s first visit",(await session("First mobility class",1)).id);
   const repeatClass=await session("Repeat mobility class",2);
   const second=await book("Casey’s repeat visit",repeatClass.id);
-  const share=await page.request.post("/api/share",{data:{id:first.id}});
+  await signIn(guest,email);
+  const share=await guest.request.post("/api/member/item",{data:{id:first.id}});
   expect(share.ok(),await share.text()).toBeTruthy();
   await guest.goto((await share.json()).url);
   await guest.getByRole("button",{name:"Sign waiver",exact:true}).click();
@@ -475,6 +483,55 @@ testWithGuest("a signed waiver revision follows repeat visits across the roster 
   await expect(dialog(page).getByText(/Waiver signed/).first()).toBeVisible();
   await dialog(page).getByRole("heading",{name:"Waiver history",exact:true}).scrollIntoViewIfNeeded();
   await page.screenshot({path:"artifacts/member-waiver-history.png",animations:"disabled",fullPage:true});
+});
+
+testWithGuest("guest enrollment and waiver evidence stay scoped to the attendee",async ({page,guest})=>{
+  await signIn(page);
+  async function create(kind:string,title:string,status:string,data:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:{kind,title,status,data}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const location=fixture.ids.site;
+  const email=uniqueEmail("guest-waiver");
+  const member=await create("customer","Existing member","active",{location,email});
+  const waiver=await create("waiver","First visit terms","active",{location,body:"Follow the studio safety guidance."});
+  const session=await create("session","Guest waiver class","open",{location,waiver:waiver.id,capacity:5,public:true,
+    starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd});
+  const original=await create("enrollment","Member reservation","reserved",{customer:member.id,session:session.id});
+  const direct=await page.request.post("/api/record",{data:{kind:"enrollment",title:"Unsigned attendance",status:"checked_in",
+    data:{customer:member.id,session:session.id}}});
+  expect(direct.status()).toBe(409);
+  expect((await direct.json()).code).toBe("WAIVER");
+  const completion=await page.request.post("/api/record",{data:{id:original.id,kind:original.kind,title:original.title,
+    version:original.version,status:"completed"}});
+  expect(completion.status()).toBe(409);
+  expect((await completion.json()).code).toBe("WAIVER");
+  const registration=await guest.request.post("/api/intake",{data:{requestId:randomUUID(),mode:"class",offer:session.id,
+    name:"New guest",email,data:{}}});
+  expect(registration.ok(),await registration.text()).toBeTruthy();
+  const result=await registration.json() as {id:string;portal:string};
+  const workspace=await (await page.request.get("/api/workspace")).json() as {records:AppRecord[]};
+  const row=workspace.records.find(item=>item.id===result.id)!;
+  expect(row.customer_id).not.toBe(member.id);
+  expect(workspace.records.find(item=>item.id===row.customer_id)?.location_id).toBe(location);
+  await guest.goto(result.portal);
+  await guest.getByRole("button",{name:"Sign waiver",exact:true}).click();
+  await guest.getByLabel("Full name",{exact:true}).fill("New guest");
+  await guest.getByLabel("I agree to the terms shown above.").check();
+  await guest.getByRole("button",{name:"Submit signed waiver",exact:true}).click();
+  await expect(guest.getByText("Waiver signed by New guest.",{exact:true})).toBeVisible();
+  const history=await (await page.request.get("/api/studio/member?id="+member.id)).json();
+  expect(history.visits.find((visit:{id:string})=>visit.id===original.id)?.waiver).toBe("outstanding");
+  const assigned=await page.request.post("/api/record",{data:{id:row.id,kind:row.kind,title:row.title,version:row.version,
+    status:"checked_in",data:{customer:member.id}}});
+  expect(assigned.status()).toBe(409);
+  expect((await assigned.json()).code).toBe("WAIVER");
+  await signIn(guest,fixture.scopedEmail);
+  expect((await guest.request.get("/api/studio/member?id="+row.customer_id)).ok()).toBeTruthy();
+  expect((await guest.request.get("/api/studio/member?id="+fixture.ids.other)).status()).toBe(404);
+  await guest.goto("/workspace/print?id="+session.id);
+  await expect(guest.getByText("New guest",{exact:true})).toBeVisible();
 });
 
 test("an instructor-only occurrence change queues one notice and stays on that roster",async ({page})=>{

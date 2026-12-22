@@ -1,4 +1,4 @@
-import { acceptStudioWaiver,studioWaiver } from "./studio-waivers";
+import { acceptStudioWaiver,isLinkedMember,studioWaiver } from "./studio-waivers";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
 import { labelFor, numberValue, stringValue } from "./model";
@@ -87,7 +87,7 @@ function inputValue(value: unknown): FieldValue {
   return null;
 }
 
-export async function submitIntake(input: IntakeInput) {
+export async function submitIntake(input: IntakeInput,profile?:Profile|null) {
   const db = admin();
   const mode = modeFor(input.mode);
   const entity = entityFor(mode.kind);
@@ -140,11 +140,21 @@ export async function submitIntake(input: IntakeInput) {
   }
 
   let status = mode.status;
+  const member=profile?.role==="customer" && profile.customer_id ? profile : null;
+  if (member) {
+    const contact=await recordById(db,member.customer_id!);
+    if (contact.kind!=="customer" || contact.status!=="active" ||
+      stringValue(contact.data.email).toLowerCase()!==input.email) {
+      throw new AppError("Use the email on your linked member account.",403,"ACCESS");
+    }
+    data.customer=contact.id;
+  }
   if (mode.pass && input.passToken) {
     const pass = await portalRecord(db,input.passToken);
     if (pass.kind !== "pass" || pass.status !== "active" || !pass.customer_id) throw new AppError("This pass is not active.");
     const linked = await recordById(db,pass.customer_id);
-    if (stringValue(linked.data.email).toLowerCase() !== input.email) {
+    if (stringValue(linked.data.email).toLowerCase() !== input.email ||
+      member && member.customer_id!==pass.customer_id) {
       throw new AppError("Use the email on the pass.",403);
     }
     data.pass = pass.id;
@@ -156,7 +166,8 @@ export async function submitIntake(input: IntakeInput) {
   const rawTitle = input.title || (offer ? (mode.title ?? entity.label) + " · " + offer.title : entity.label + " from " + input.name);
   const title = rawTitle.slice(0,180);
   const fingerprint = createHmac("sha256",linkSecret()).update(input.email).digest("hex");
-  const token = createHmac("sha256",linkSecret()).update(input.requestId + ":" + fingerprint).digest("base64url");
+  const token = createHmac("sha256",linkSecret())
+    .update([input.requestId,fingerprint,member?.id??"",stringValue(data.pass)].join(":")).digest("base64url");
   const phone = input.phone ? e164(input.phone) : "";
   if (input.phone && !phone) throw new AppError("Enter a valid phone number with country code.");
   if (input.smsConsent && !phone) throw new AppError("Enter a mobile number to receive text updates.");
@@ -165,7 +176,7 @@ export async function submitIntake(input: IntakeInput) {
     return first(must(await db.rpc("app_create_intake",{
       p_key:input.requestId,p_bucket:fingerprint,p_contact:{name:input.name,email:input.email,phone,sms_consent:input.smsConsent},
       p_row:prepared.row,p_resources:prepared.resources,p_quantity:prepared.quantity,p_credit:prepared.credit,
-      p_token_hash:tokenHash(token),p_token_expires:new Date(Date.now()+30*86400000).toISOString(),
+      p_token_hash:tokenHash(token),p_token_expires:new Date(Date.now()+30*86400000).toISOString(),p_actor:member?.id??null,
     })) as AppRecord | AppRecord[]);
   };
   let row: AppRecord;
@@ -179,7 +190,7 @@ export async function submitIntake(input: IntakeInput) {
   return {portal:"/portal/"+token,status:row.status,id:row.id};
 }
 
-export async function portalView(db: AdminClient, row: AppRecord): Promise<PortalView> {
+export async function portalView(db: AdminClient, row: AppRecord, profile?:Profile|null): Promise<PortalView> {
   const entity = entityFor(row.kind);
   const expired = row.hold_until && Date.parse(row.hold_until) <= Date.now();
   const data: RecordData = {};
@@ -199,10 +210,12 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
   }
   data.timezone = row.data.timezone ?? null;
   data.payment_status = row.data.payment_status ?? null;
-  const signedWaiver = await studioWaiver(db,row);
+  const linkedMember=isLinkedMember(profile,row);
+  const signedWaiver = await studioWaiver(db,row,profile);
   if (row.kind==="enrollment" && row.data.waiver_text) {
     data.waiver_text=row.data.waiver_text;
     data.waiver_name=signedWaiver?.signed_name ?? null;
+    data.waiver_scope=linkedMember?"member":"visit";
   }
   return {
     id:row.id,kind:row.kind,title:row.title,status:expired ? "expired" : row.status,amount_cents:row.amount_cents,
@@ -214,16 +227,17 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
     canMessage:["reservation","ticket","event","inquiry","request","enrollment"].includes(row.kind) &&
       !["cancelled","refunded","closed","completed","expired"].includes(row.status),
     canWaive:row.kind==="enrollment" && ["payment_due","reserved","waitlisted"].includes(row.status) &&
-      !!row.data.waiver_text && !signedWaiver && !expired,
+      !!row.data.waiver_text && (!signedWaiver || linkedMember &&
+        (!signedWaiver.verified_member || row.data.member_association_verified!==true)) && !expired,
     payments:expired ? [] : allowedPayments(entity,row).map(({purpose,label,amount}) => ({purpose,label,amount})),
   };
 }
 
-export async function portalAction(token: string, command: "accept"|"cancel"|"waiver"|"message", text: string) {
+export async function portalAction(token: string, command: "accept"|"cancel"|"waiver"|"message", text: string,profile?:Profile|null) {
   const db = admin();
   const row = await portalRecord(db,token);
   const entity = entityFor(row.kind);
-  const view = await portalView(db,row);
+  const view = await portalView(db,row,profile);
   if (command === "message" && view.canMessage && text.trim()) {
     if (row.kind === "reservation") {
       const prepared = await prepareRecord(db,{kind:"change_request",title:"Guest change · " + row.title.slice(0,150),
@@ -243,7 +257,7 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"wa
     return {message:labelFor(entity.guestAccept!.to) + "."};
   }
   if (command === "waiver" && view.canWaive && text.trim()) {
-    await acceptStudioWaiver(db,row,text);
+    await acceptStudioWaiver(db,row,text,profile);
     return {message:"Waiver recorded."};
   }
   if (command === "cancel" && view.canCancel) {

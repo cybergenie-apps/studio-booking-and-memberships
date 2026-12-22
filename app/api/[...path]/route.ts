@@ -8,7 +8,7 @@ import { importStudioMembers } from "@/lib/studio-import";
 import { memberLink } from "@/lib/member-access";
 import { offlinePayment, reverseOfflinePayment } from "@/lib/offline-payments";
 import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
-import { actor, appResponse, authClient, jsonBody, route, sameOrigin } from "@/lib/http";
+import { actor, appResponse, authClient, jsonBody, optionalActor, route, sameOrigin } from "@/lib/http";
 import { portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
 import { handleTwilioSms, handleTwilioStatus, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
 import { handleTwilioVoice } from "@/lib/twilio";
@@ -46,7 +46,7 @@ async function handleGet(request:Request, path:string[]) {
       return appResponse(await publicCatalog());
     case "portal": {
       const db = admin();
-      return appResponse(await portalView(db,await portalRecord(db,readToken(url))));
+      return appResponse(await portalView(db,await portalRecord(db,readToken(url)),await optionalActor()));
     }
     case "record":
       return appResponse(await recordDetails(await actor(),parse(uuid,url.searchParams.get("id"))));
@@ -135,7 +135,7 @@ async function handlePost(request:Request, path:string[]) {
   if (action === "auth") return doAuth(input);
   if (action === "intake") {
     const data = parse(intakeSchema,input);
-    const saved = await submitIntake(data);
+    const saved = await submitIntake(data,await optionalActor());
     const row = await recordById(admin(),saved.id);
     const notices = await Promise.allSettled([queueUpdate(row,"public-intake"),queueMaintenanceAlert(row)]);
     if (notices.some((result)=>result.status==="rejected")) console.warn("Could not queue a public intake notification");
@@ -147,7 +147,7 @@ async function handlePost(request:Request, path:string[]) {
     if (["accept","waiver"].includes(body.command) && (body.text.length < 2 || body.text.length > 120)) {
       throw new AppError("Enter your full name to sign.");
     }
-    return appResponse(await portalAction(body.token,body.command,body.text));
+    return appResponse(await portalAction(body.token,body.command,body.text,await optionalActor()));
   }
   if (action === "payments/start") {
     const body = parse(checkoutSchema,input);

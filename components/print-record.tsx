@@ -54,7 +54,7 @@ export function PrintRecord({id}:{id:string}) {
       {related.length ? <><h2>{entity?.document==="Manifest" ? "Guest manifest" : entity?.document==="Roster" ? "Attendance roster" : "Linked work"}</h2>
         <table><thead><tr><th>Item</th><th>Customer or assignee</th><th>Status</th>
           {entity?.document==="Manifest"?<><th>Guests</th><th>Waiver</th></>:null}</tr></thead>
-          <tbody>{related.map((row)=><tr key={row.id}><td>{row.title}</td><td>{rows.find((item)=>item.id===row.customer_id)?.title ?? "—"}</td><td>{row.status}</td>
+          <tbody>{related.map((row)=><tr key={row.id}><td>{row.title}</td><td>{stringValue(row.data.attendee_name)||rows.find((item)=>item.id===row.customer_id)?.title||"—"}</td><td>{row.status}</td>
             {entity?.document==="Manifest"?<><td>{String(row.data.quantity ?? 1)}</td><td>{row.data.waiver_signed?"Signed":row.data.waiver_required?"Required":"Optional"}</td></>:null}
           </tr>)}</tbody></table></>:null}
     </article>}

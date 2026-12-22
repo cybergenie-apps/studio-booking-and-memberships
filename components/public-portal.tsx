@@ -113,6 +113,9 @@ export function PublicPortal({token}:{token:string}) {
         {record.kind==="enrollment" && record.data.waiver_text ? <section className="pad-divider">
           <h2>Class waiver</h2><p className="preserve-text">{String(record.data.waiver_text)}</p>
           {record.data.waiver_name ? <p className="notice">Waiver signed by {String(record.data.waiver_name)}.</p>:null}
+          {record.canWaive ? <p className="muted">{record.data.waiver_scope==="member"
+            ? "Your member signature can cover later visits with these same terms."
+            : "This signature covers this visit. Sign in to your linked member account for repeat-visit coverage."}</p>:null}
         </section>:null}
         {record.status === "waitlisted" ? <p className="notice">You’re on the waitlist. The studio can move you into a spot when one opens.</p>:null}
       </article>

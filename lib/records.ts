@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { studioEnrollmentWaivers,studioWaiver } from "./studio-waivers";
+import { studioEnrollmentWaivers } from "./studio-waivers";
 import { definition as appDefinition } from "./definition";
 import { admin, first, must, type AdminClient } from "./database";
 import type { AppDefinition, AppRecord, Entity, FieldValue, Profile, RecordData, RecordDraft } from "./model";
@@ -209,9 +209,14 @@ export async function prepareRecord(
   }
   if (previous?.status !== status && ["closed","completed","complete"].includes(status)) data.completed_at = new Date().toISOString();
 
-  if (entity.key==="enrollment" && occurrence && !previous) {
+  if (entity.key==="enrollment" && profile && isOperator(profile) && (!previous || previous.customer_id!==customer)) {
+    data.member_association_verified=!!customer;
+  }
+  if (entity.key==="enrollment" && occurrence && (!previous || previous.parent_id!==occurrence.id)) {
     data.cancel_hours = numberValue(occurrence.data.cancel_hours);
     data.keep_late_credit = occurrence.data.keep_late_credit===true;
+    delete data.waiver_revision;
+    delete data.waiver_text;
     const id = stringValue(occurrence.data.waiver);
     if (id) {
       const waiver = await recordById(db,id);
@@ -220,9 +225,6 @@ export async function prepareRecord(
         data.waiver_text = stringValue(waiver.data.body);
       }
     }
-  }
-  if (previous?.kind==="enrollment" && status==="checked_in" && data.waiver_revision && !(await studioWaiver(db,previous))) {
-    throw new AppError("A signed waiver is required before check-in.",409,"WAIVER");
   }
   const start = occurrence?.starts_at ?? (stringValue(data.starts_at) || null);
   const end = occurrence?.ends_at ?? (stringValue(data.ends_at) || null);
