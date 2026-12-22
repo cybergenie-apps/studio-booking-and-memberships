@@ -208,26 +208,37 @@ if (definition.slug === "studio-booking") {
   console.log("✓ Renewal and refund delivery orders converge on the same payment balance");
 }
 
-{
+for(const scenario of [
+  {status:"overdue",paymentStatus:"failed",cycle:1,priorPaid:10,lastBilling:20,created:19,paid:25,expected:"active",nextCycle:2},
+  {status:"overdue",paymentStatus:"failed",cycle:1,priorPaid:30,lastBilling:35,created:20,paid:40,expected:"needs_review",nextCycle:1},
+  {status:"active",paymentStatus:"paid",cycle:2,priorPaid:100,lastBilling:300,created:200,paid:250,expected:"active",nextCycle:2},
+]) {
   const id=randomUUID(),event="evt_legacy_cycle_"+id,invoice="renewal:"+id;
+  const legacyAt=new Date(scenario.lastBilling*1000).toISOString();
   try {
-    must(await db.from("app_records").insert({id,kind:"pass",title:"Synthetic earlier billing record",status:"overdue",
-      customer_id:fixture.ids.member,amount_cents:2500,data:{credits:5,period:"month",credit_cycle:1,last_billing_timestamp:20,payment_status:"failed"}}));
+    must(await db.from("app_records").insert({id,kind:"pass",title:"Synthetic earlier billing record",status:scenario.status,
+      customer_id:fixture.ids.member,amount_cents:2500,data:{credits:5,period:"month",credit_cycle:scenario.cycle,
+        last_billing_timestamp:scenario.lastBilling,last_billing_at:legacyAt,payment_status:scenario.paymentStatus}}));
     const initial=first(must(await db.from("app_payments").insert({record_id:id,purpose:"membership",amount:2500,currency:"usd",
       status:"paid",period:"month",provider_subscription:"sub_"+id,paid_at:new Date(1000).toISOString()}).select("id").single()));
     must(await db.from("app_payments").insert({record_id:id,purpose:"membership",amount:2500,currency:"usd",status:"paid",
-      provider_checkout:"renewal:previous_"+id,paid_at:new Date(10000).toISOString()}));
+      provider_checkout:"renewal:previous_"+id,paid_at:new Date(scenario.priorPaid*1000).toISOString()}));
+    if(scenario.cycle===2) must(await db.from("app_events").insert({record_id:id,type:"renewal",created_at:legacyAt,
+      detail:{amount:0,payment:initial.id}}));
     assert.equal(must(await db.rpc("app_apply_payment",{p_event_id:event,p_payment:initial.id,p_record:id,p_category:"renewal",
-      p_amount:2500,p_currency:"usd",p_checkout:invoice,p_intent:"pi_"+id,p_subscription:"sub_"+id,p_occurred_at:25,p_cycle_at:19})),"active");
+      p_amount:2500,p_currency:"usd",p_checkout:invoice,p_intent:"pi_"+id,p_subscription:"sub_"+id,
+      p_occurred_at:scenario.paid,p_cycle_at:scenario.created})),scenario.expected);
     const renewed=first(must(await db.from("app_records").select("status,data").eq("id",id).single()));
-    assert.equal(renewed.status,"active");assert.equal(renewed.data.credit_cycle,2);
+    assert.equal(renewed.status,scenario.expected==="needs_review"?scenario.status:"active");
+    assert.equal(renewed.data.credit_cycle,scenario.nextCycle);assert.equal(renewed.data.paid_cents,7500);
+    if(scenario.expected==="needs_review") assert.equal(renewed.data.payment_status,"needs_review");
   } finally {
     must(await db.from("app_provider_events").delete().in("id",[event,invoice]));
     must(await db.from("app_payments").delete().eq("record_id",id));
     must(await db.from("app_records").delete().eq("id",id));
   }
-  console.log("✓ Legacy failed billing followed by a genuine renewal replenishes the next cycle");
 }
+console.log("✓ Legacy renewal ordering preserves known cycles and retains ambiguous receipts for review");
 
 {
   const id=randomUUID(),pass=randomUUID(),event="evt_late_attendance_"+id;

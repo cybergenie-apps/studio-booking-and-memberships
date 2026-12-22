@@ -39,6 +39,9 @@ declare
   advance_cycle boolean;
   billing_cycle bigint;
   previous_credit_cycle bigint;
+  legacy_billing_time bigint;
+  legacy_zero_bound bigint;
+  uncertain_legacy_cycle boolean:=false;
   contact_key text;
   wrong_owner boolean;
   stale_checkout boolean;
@@ -111,6 +114,7 @@ begin
     if (incoming.provider_customer is not null and pay.provider_customer is not null and incoming.provider_customer<>pay.provider_customer)
       or (incoming.category<>'subscription_ended' and incoming.currency<>pay.currency) then return 'unmatched'; end if;
     if wrong_owner then return 'pending'; end if;
+    billing_cycle:=coalesce(incoming.cycle_at,incoming.occurred_at);
     if incoming.category='renewal' then
       if incoming.currency<>pay.currency or incoming.amount<0 or incoming.checkout is null
         or incoming.checkout not like 'renewal:%' then return 'unmatched'; end if;
@@ -119,11 +123,28 @@ begin
       previous_credit_cycle:=(item.data->>'last_credit_invoice_at')::bigint;
       if previous_credit_cycle is null and coalesce((item.data->>'credit_cycle')::integer,0)>0 then
         -- Legacy billing timestamps also track failed invoices. Prefer the
-        -- successful renewal receipts that predate this event.
+        -- successful renewal receipts and the last accepted renewal event.
+        legacy_billing_time:=(item.data->>'last_billing_timestamp')::bigint;
         select max(extract(epoch from paid_at)::bigint) into previous_credit_cycle from public.app_payments
           where record_id=item.id and tender='stripe' and status in ('paid','refunded') and
             (provider_checkout like 'renewal:%' or provider_checkout like 'renewal-event:%');
-        previous_credit_cycle:=coalesce(previous_credit_cycle,(item.data->>'last_billing_timestamp')::bigint);
+        if exists(select 1 from public.app_events where record_id=item.id and type='renewal' and
+          created_at=(item.data->>'last_billing_at')::timestamptz and detail->>'payment'=pay.id::text) then
+          previous_credit_cycle:=greatest(previous_credit_cycle,legacy_billing_time);
+        end if;
+        -- A zero-dollar legacy cycle has an activity event but no receipt;
+        -- its processing timestamp provides a conservative upper bound.
+        select max(extract(epoch from created_at)::bigint) into legacy_zero_bound from public.app_events
+          where record_id=item.id and type='renewal' and detail->>'amount'='0' and detail->>'payment'=pay.id::text;
+        if legacy_zero_bound is not null then
+          previous_credit_cycle:=greatest(previous_credit_cycle,least(legacy_zero_bound,legacy_billing_time));
+        end if;
+        previous_credit_cycle:=coalesce(previous_credit_cycle,legacy_billing_time);
+        -- Old receipts don't carry the invoice creation time. A newer paid
+        -- event with an overlapping invoice date cannot establish a new cycle.
+        uncertain_legacy_cycle:=item.status not in ('cancelled','archived','ended') and
+          (previous_credit_cycle is null or (billing_cycle<=previous_credit_cycle and
+            incoming.occurred_at>coalesce(legacy_billing_time,previous_credit_cycle)));
       end if;
       insert into public.app_provider_events(provider,id,category) values('stripe_renewal',incoming.checkout,'renewal')
         on conflict do nothing;
@@ -137,11 +158,17 @@ begin
       end if;
       select coalesce(sum(amount-refunded),0)::integer,coalesce(bool_or(refunded>0),false) into paid_total,has_refund
         from public.app_payments where record_id=item.id and status in ('paid','refunded');
+      if uncertain_legacy_cycle then
+        update public.app_records set data=data||jsonb_build_object('paid_cents',paid_total,'payment_status','needs_review'),
+          version=version+1,updated_at=now() where id=item.id;
+        insert into public.app_events(record_id,type,detail) values(item.id,'renewal_needs_review',
+          jsonb_build_object('amount',incoming.amount,'payment',pay.id));
+        return 'needs_review';
+      end if;
     end if;
     state:=case when incoming.category='renewal' then 'active'
       when incoming.category='subscription_ended' then 'ended' else 'overdue' end;
     priority:=case when incoming.category='renewal' then 2 when incoming.category='subscription_ended' then 3 else 1 end;
-    billing_cycle:=coalesce(incoming.cycle_at,incoming.occurred_at);
     advance_cycle:=incoming.category='renewal' and item.status not in ('cancelled','archived','ended') and
       billing_cycle>coalesce(previous_credit_cycle,-1);
     update_state:=item.status not in ('cancelled','archived','ended') and
