@@ -553,6 +553,45 @@ testWithGuest("recurring billing self-service belongs to the linked checkout acc
   expect((await guest.request.post("/api/payments/subscription",{data:{token,command:"portal"}})).status()).toBe(403);
 });
 
+test("signed Stripe checkout and billing events converge when delivery order changes",async ({page})=>{
+  const {admin,must,integrationsMode}=await import("../../lib/database");
+  expect(integrationsMode()).toBe("demo");
+  const db=admin();
+  const {default:Stripe}=await import("stripe");
+  const stripe=new Stripe("sk_test_local");
+  const secret=process.env.STRIPE_WEBHOOK_SECRET!;
+  const timestamp=Math.floor(Date.now()/1000);
+  const send=async (type:string,object:Record<string,unknown>,eventId=randomUUID(),created=timestamp)=>{
+    const payload=JSON.stringify({id:"evt_"+eventId,type,created,data:{object}});
+    const signature=stripe.webhooks.generateTestHeaderString({payload,secret});
+    const response=await page.request.post("/api/webhooks/stripe",{data:payload,headers:{"content-type":"application/json","stripe-signature":signature}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return (await response.json()).status;
+  };
+  await signIn(page);
+  const response=await page.request.post("/api/record",{data:{kind:"pass",title:"Synthetic payment reconciliation",status:"pending",
+    data:{customer:fixture.ids.member,period:"month",credits:5,amount:"25"}}});
+  expect(response.ok(),await response.text()).toBeTruthy();
+  const pass=await response.json() as AppRecord;
+  const started=await page.request.post("/api/payments/start",{data:{id:pass.id,purpose:"membership"}});
+  expect(started.ok(),await started.text()).toBeTruthy();
+  const {payment}=await started.json();
+  const endId=randomUUID(),refundId=randomUUID(),subscription="sub_test_"+payment,intent="pi_test_"+payment;
+  const terminal={id:subscription,metadata:{payment_id:payment,record_id:pass.id}};
+  const refund={payment_intent:intent,amount_refunded:1000,currency:"usd"};
+  expect(await send("customer.subscription.deleted",{...terminal,metadata:{...terminal.metadata,record_id:randomUUID()}})).toBe("unmatched");
+  expect(await send("charge.refunded",refund,refundId,timestamp-2)).toBe("pending");
+  expect(await send("customer.subscription.deleted",terminal,endId,timestamp-1)).toBe("pending");
+  const complete=await page.request.post("/api/payments/demo",{data:{id:pass.id,payment}});
+  expect(complete.ok(),await complete.text()).toBeTruthy();
+  const item=must(await db.from("app_records").select("status,data").eq("id",pass.id).single());
+  expect(item).toMatchObject({status:"ended",data:{paid_cents:1500}});
+  expect(must(await db.from("app_payments").select("amount,refunded").eq("id",payment).single()))
+    .toMatchObject({amount:2500,refunded:1000});
+  expect(await send("charge.refunded",refund,refundId,timestamp-2)).toBe("duplicate");
+  expect(await send("customer.subscription.deleted",terminal,endId,timestamp-1)).toBe("duplicate");
+});
+
 testWithGuest("a filtered timetable only submits a visible selected class",async ({page,guest})=>{
   await signIn(page);
   const response=await page.request.post("/api/record",{data:{kind:"session",title:"Filter test class",status:"open",

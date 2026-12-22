@@ -116,6 +116,7 @@ if (definition.slug === "studio-booking") {
   const bookingId = randomUUID();
   const renewalId = "evt_renewal_" + passId;
   const failedId = "evt_failed_" + passId;
+  const delayedId = "evt_delayed_renewal_" + passId;
   must(await db.from("app_records").insert({id:passId,kind:"pass",title:"Synthetic membership cycle",status:"active",
     customer_id:fixture.ids.member,data:{credits:5}}));
   must(await db.rpc("app_save_record",{p_actor:null,p_row:{id:bookingId,kind:"enrollment",title:"Synthetic previous-cycle visit",
@@ -137,8 +138,15 @@ if (definition.slug === "studio-booking") {
     assert.equal(must(await db.rpc("app_apply_payment",{...next,p_event_id:failedId,p_category:"renewal_failed",p_occurred_at:20})),"overdue");
     const failed = first(must(await db.from("app_records").select("*").eq("id",passId).single()) as AppRecord|null);
     assert.equal(failed.status,"overdue");
+    assert.equal(must(await db.rpc("app_apply_payment",{...next,p_event_id:delayedId,p_checkout:"renewal:"+delayedId,
+      p_intent:"pi_delayed_"+passId,p_occurred_at:15})),"active");
+    const delayed=first(must(await db.from("app_records").select("*").eq("id",passId).single()) as AppRecord|null);
+    assert.equal(delayed.status,"overdue");
+    assert.equal(delayed.data.credit_cycle,2);
+    assert.equal(must(await db.rpc("app_apply_payment",{...next,p_event_id:delayedId,p_checkout:"renewal:"+delayedId,
+      p_intent:"pi_delayed_"+passId,p_occurred_at:15})),"duplicate");
   } finally {
-    must(await db.from("app_provider_events").delete().in("id",[renewalId,failedId]));
+    must(await db.from("app_provider_events").delete().in("id",[renewalId,failedId,delayedId,"renewal:"+renewalId,"renewal:"+delayedId]));
     must(await db.from("app_records").delete().eq("id",bookingId));
     must(await db.from("app_payments").delete().eq("record_id",passId));
     must(await db.from("app_records").delete().eq("id",passId));

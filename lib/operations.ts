@@ -167,6 +167,7 @@ export async function importRecords(kind:string,source:string,preview:boolean,pr
 
 export async function processScheduledRecords() {
   const db = admin();
+  const reconciled=must(await db.rpc("app_reconcile_stripe_pending",{p_limit:25}));
   const now = new Date();
   const today = now.toISOString().slice(0,10);
   const expired = must(await db.from("app_records").select("*").lte("hold_until",now.toISOString()).limit(25)) as AppRecord[];
@@ -222,7 +223,7 @@ export async function processScheduledRecords() {
         body:"A balance is due on "+row.title+".",link:true,dedup:"invoice:"+row.id+":"+today});
     }
   }
-  return {expired:expired.length,occurrences:await processRollingSchedules(),promoted:await promoteStudioWaitlist()};
+  return {expired:expired.length,occurrences:await processRollingSchedules(),promoted:await promoteStudioWaitlist(),reconciled};
 }
 
 export async function publishUpdates(row:AppRecord,previous:AppRecord|undefined) {

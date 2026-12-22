@@ -77,6 +77,8 @@ Before upgrading an existing installation, follow the [recovery guide](RECOVERY.
 
 Historical waiver signatures remain attached to the visits where they were recorded. Ask members to sign while signed in for coverage of future verified visits. Recurring members who start checkout while signed in to their linked account can use self-service billing for that checkout. For older or guest-funded subscriptions, a manager can assist using the subscription controls.
 
+Signed payment events awaiting their matching checkout are reconciled when payment linkage becomes available and during scheduled processing. Review existing payment balances against Stripe before upgrading, especially records requiring reconciliation. Keep the original provider event history for that review.
+
 #### Public booking traffic
 
 For an independent studio, public guest processing allows up to 12 new requests per email and trusted Vercel client source, 150 per offer and 300 per installation in a 15-minute window. Signed-in members have their own account limits. Retrying a saved request returns the existing booking. Customer link updates also have a short-window limit.
