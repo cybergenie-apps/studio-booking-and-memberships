@@ -372,7 +372,7 @@ const ownerId = (JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {owne
     p_token_expires:new Date(Date.now()+1800000).toISOString(),p_source_bucket:sourceBucket,
   });
   try {
-    must(await db.from("app_records").insert([{id:anchor,kind:"sale",title:"Rate history fixture",status:"open"},
+    must(await db.from("app_records").insert([{id:anchor,kind:"sale",title:"Rate history fixture",status:"open",data:{}},
       {id:classId,kind:"session",title:"Rate check class",status:"open",location_id:fixture.ids.site,
         starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,data:{capacity:4,public:true}}]));
     const samples=Array.from({length:300},(_,index)=>({id:randomUUID(),record_id:anchor,bucket:"sample:"+index,
