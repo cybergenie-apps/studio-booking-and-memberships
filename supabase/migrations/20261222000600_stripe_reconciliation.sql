@@ -38,6 +38,7 @@ declare
   update_state boolean;
   advance_cycle boolean;
   billing_cycle bigint;
+  previous_credit_cycle bigint;
   contact_key text;
   wrong_owner boolean;
   stale_checkout boolean;
@@ -115,6 +116,15 @@ begin
         or incoming.checkout not like 'renewal:%' then return 'unmatched'; end if;
       -- Older installations already have receipts for prior renewal invoices.
       if exists(select 1 from public.app_payments where provider_checkout=incoming.checkout) then return 'duplicate'; end if;
+      previous_credit_cycle:=(item.data->>'last_credit_invoice_at')::bigint;
+      if previous_credit_cycle is null and coalesce((item.data->>'credit_cycle')::integer,0)>0 then
+        -- Legacy billing timestamps also track failed invoices. Prefer the
+        -- successful renewal receipts that predate this event.
+        select max(extract(epoch from paid_at)::bigint) into previous_credit_cycle from public.app_payments
+          where record_id=item.id and tender='stripe' and status in ('paid','refunded') and
+            (provider_checkout like 'renewal:%' or provider_checkout like 'renewal-event:%');
+        previous_credit_cycle:=coalesce(previous_credit_cycle,(item.data->>'last_billing_timestamp')::bigint);
+      end if;
       insert into public.app_provider_events(provider,id,category) values('stripe_renewal',incoming.checkout,'renewal')
         on conflict do nothing;
       if not found then return 'duplicate'; end if;
@@ -133,8 +143,7 @@ begin
     priority:=case when incoming.category='renewal' then 2 when incoming.category='subscription_ended' then 3 else 1 end;
     billing_cycle:=coalesce(incoming.cycle_at,incoming.occurred_at);
     advance_cycle:=incoming.category='renewal' and item.status not in ('cancelled','archived','ended') and
-      billing_cycle>coalesce((item.data->>'last_credit_invoice_at')::bigint,
-        case when coalesce((item.data->>'credit_cycle')::integer,0)>0 then (item.data->>'last_billing_timestamp')::bigint end, -1);
+      billing_cycle>coalesce(previous_credit_cycle,-1);
     update_state:=item.status not in ('cancelled','archived','ended') and
       (incoming.category='subscription_ended' or billing_cycle>(item.data->>'last_billing_cycle_at')::bigint or
         ((item.data->>'last_billing_cycle_at' is null or billing_cycle=(item.data->>'last_billing_cycle_at')::bigint) and
@@ -180,6 +189,7 @@ begin
     or (pay.period is not null and incoming.subscription is null)
     or (pay.payer_customer_id is not null and pay.provider_customer is distinct from incoming.provider_customer)
     or item.data->>'payment_status'='needs_review'
+    or (item.kind='pass' and item.status in ('paused','overdue'))
     or (item.kind='enrollment' and (nullif(item.data->>'pass','') is not null or
       exists(select 1 from public.app_credit_uses where enrollment_id=item.id)))
     or item.status in ('cancelled','archived','expired','refunded','void','declined','ended') or item.hold_until<=clock_timestamp() then
@@ -199,7 +209,8 @@ begin
     paid_at=now() where id=pay.id;
   select coalesce(sum(amount-refunded),0)::integer into paid_total from public.app_payments
     where record_id=item.id and status='paid';
-  update public.app_records set status=coalesce(pay.target_status,status),
+  update public.app_records set status=case when item.kind='enrollment' and status in ('checked_in','completed') and pay.target_status='reserved'
+    then status else coalesce(pay.target_status,status) end,
     hold_until=case when pay.target_status in ('confirmed','reserved') then null else hold_until end,
     data=data||jsonb_build_object('paid_cents',paid_total,
       'payment_status',case when paid_total>=greatest(item.amount_cents,incoming.amount) then 'paid' else 'partial' end),

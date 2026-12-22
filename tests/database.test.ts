@@ -209,6 +209,52 @@ if (definition.slug === "studio-booking") {
 }
 
 {
+  const id=randomUUID(),event="evt_legacy_cycle_"+id,invoice="renewal:"+id;
+  try {
+    must(await db.from("app_records").insert({id,kind:"pass",title:"Synthetic earlier billing record",status:"overdue",
+      customer_id:fixture.ids.member,amount_cents:2500,data:{credits:5,period:"month",credit_cycle:1,last_billing_timestamp:20,payment_status:"failed"}}));
+    const initial=first(must(await db.from("app_payments").insert({record_id:id,purpose:"membership",amount:2500,currency:"usd",
+      status:"paid",period:"month",provider_subscription:"sub_"+id,paid_at:new Date(1000).toISOString()}).select("id").single()));
+    must(await db.from("app_payments").insert({record_id:id,purpose:"membership",amount:2500,currency:"usd",status:"paid",
+      provider_checkout:"renewal:previous_"+id,paid_at:new Date(10000).toISOString()}));
+    assert.equal(must(await db.rpc("app_apply_payment",{p_event_id:event,p_payment:initial.id,p_record:id,p_category:"renewal",
+      p_amount:2500,p_currency:"usd",p_checkout:invoice,p_intent:"pi_"+id,p_subscription:"sub_"+id,p_occurred_at:25,p_cycle_at:19})),"active");
+    const renewed=first(must(await db.from("app_records").select("status,data").eq("id",id).single()));
+    assert.equal(renewed.status,"active");assert.equal(renewed.data.credit_cycle,2);
+  } finally {
+    must(await db.from("app_provider_events").delete().in("id",[event,invoice]));
+    must(await db.from("app_payments").delete().eq("record_id",id));
+    must(await db.from("app_records").delete().eq("id",id));
+  }
+  console.log("✓ Legacy failed billing followed by a genuine renewal replenishes the next cycle");
+}
+
+{
+  const id=randomUUID(),pass=randomUUID(),event="evt_late_attendance_"+id;
+  const draft=(version:number,status:string,amount:number,withPass=false)=>({id,kind:"enrollment",title:"Synthetic drop-in visit",version,status,
+    customer_id:fixture.ids.member,amount_cents:amount,data:withPass?{pass}: {}});
+  try {
+    must(await db.from("app_records").insert({id:pass,kind:"pass",title:"Synthetic pass",status:"active",customer_id:fixture.ids.member,data:{credits:5}}));
+    must(await db.rpc("app_save_record",{p_actor:null,p_row:draft(0,"payment_due",2500)}));
+    const charge=first(must(await db.rpc("app_begin_payment",{p_record:id,p_version:1,p_purpose:"class",p_amount:2500,p_period:null,p_target:"reserved"})) as Charge|Charge[]);
+    const conversion=await db.rpc("app_save_record",{p_actor:null,p_row:draft(1,"reserved",0,true),p_credit:pass});
+    assert.match(conversion.error?.message??"",/^PAYMENT:/);
+    assert.deepEqual(must(await db.from("app_credit_uses").select("pass_id").eq("enrollment_id",id)),[]);
+    must(await db.rpc("app_save_record",{p_actor:null,p_row:draft(1,"reserved",2500)}));
+    must(await db.rpc("app_save_record",{p_actor:null,p_row:draft(2,"completed",2500)}));
+    assert.equal(must(await db.rpc("app_apply_payment",{p_event_id:event,p_payment:charge.id,p_record:id,p_category:"paid",p_amount:2500,
+      p_currency:"usd",p_checkout:"cs_"+id,p_intent:"pi_"+id,p_subscription:null})),"paid");
+    const completed=first(must(await db.from("app_records").select("status,data").eq("id",id).single()));
+    assert.equal(completed.status,"completed");assert.equal(completed.data.paid_cents,2500);
+  } finally {
+    must(await db.from("app_provider_events").delete().eq("id",event));
+    must(await db.from("app_payments").delete().eq("record_id",id));
+    must(await db.from("app_records").delete().in("id",[id,pass]));
+  }
+  console.log("✓ Checkout and credit writes stay consistent, and late paid events preserve attendance");
+}
+
+{
   const passId=randomUUID(), enrollmentId=randomUUID(), missingId=randomUUID(), wrongId=randomUUID();
   must(await db.from("app_records").insert({id:passId,kind:"pass",title:"Synthetic pack",status:"active",
     customer_id:fixture.ids.member,data:{credits:1}}));

@@ -33,6 +33,9 @@ begin
     if previous.kind <> p_row->>'kind' or previous.version <> coalesce((p_row->>'version')::integer,0) then
       raise exception 'STALE: This record changed. Refresh it before saving.';
     end if;
+    if previous.amount_cents<>coalesce((p_row->>'amount_cents')::integer,0) and exists (
+      select 1 from public.app_payments where record_id=rid and status in ('open','paid','issue')
+    ) then raise exception 'PAYMENT: Resolve the existing payment before changing this total.'; end if;
     if previous.hold_until is not null and previous.hold_until <= now()
       and cardinality(p_resources) > 0 and p_row->>'status' in ('confirmed','reserved','checked_in') then
       raise exception 'HOLD_EXPIRED: The hold expired. Create a new hold before confirming.';

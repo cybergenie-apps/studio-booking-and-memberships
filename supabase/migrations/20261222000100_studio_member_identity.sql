@@ -62,7 +62,10 @@ create function public.app_require_studio_waiver()
 returns trigger language plpgsql set search_path=public,pg_catalog as $$
 begin
   if new.kind<>'enrollment' or new.status not in ('checked_in','completed') then return new; end if;
-  if tg_op='UPDATE' and old.status=new.status and old.customer_id is not distinct from new.customer_id
+  -- Existing checked-in attendance can be completed without manufacturing
+  -- a new signature for the historical visit.
+  if tg_op='UPDATE' and (old.status=new.status or (old.status='checked_in' and new.status='completed'))
+    and old.customer_id is not distinct from new.customer_id
     and old.parent_id is not distinct from new.parent_id
     and old.data->>'waiver_revision' is not distinct from new.data->>'waiver_revision'
     and old.data->>'member_association_verified' is not distinct from new.data->>'member_association_verified'
