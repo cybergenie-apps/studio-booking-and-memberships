@@ -15,7 +15,8 @@ type CatalogResponse = {
   options:{id:string;kind:string;activity:string;title:string;amount:number}[];
 };
 
-export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initialMode?:string;initialOffer?:string;pass?:string;defaultZone:string}) {
+export function PublicRequest({initialMode,initialOffer,pass,invalidPass,defaultZone}:{initialMode?:string;initialOffer?:string;pass?:string;
+  invalidPass?:boolean;defaultZone:string}) {
   const router = useRouter();
   const [mode,setMode] = useState<Intake>(app.intake.find((item) => item.key === initialMode) ?? app.intake[0]);
   const [catalog,setCatalog] = useState<CatalogResponse|null>(null);
@@ -50,6 +51,7 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
 
   async function submit(event:FormEvent) {
     event.preventDefault();
+    if (invalidPass && mode.pass) return;
     if (mode.catalog && !selected) {
       setError("Choose one of the available options shown above.");
       return;
@@ -90,8 +92,13 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
           {mode.catalog==="session" ? <small>{[
             item.detail.location_name,item.detail.instructor_name,item.detail.level,
             typeof item.available==="number"?(item.available===0?"Full · waitlist available":item.available+" open spots"):null,
+          ].filter(Boolean).join(" · ")}</small>:null}
+          {mode.catalog==="plan" ? <small>{[
+            item.detail.period==="month"?"Monthly":item.detail.period==="year"?"Yearly":item.detail.period==="once"?"One-time":null,
+            item.detail.unlimited===true?"Unlimited classes":typeof item.detail.credits==="number"?
+              item.detail.credits+" class credit"+(item.detail.credits===1?"":"s"):null,
           ].filter(Boolean).join(" · ")}</small>:null}</span>
-          {item.amount_cents ? <span className="offer-price">{Money(item.amount_cents)}</span>:null}
+          <span className="offer-price">{item.amount_cents?Money(item.amount_cents):"Free"}</span>
         </label>;
 
   return <main className="public-frame public-flow">
@@ -106,6 +113,7 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
           }}>{item.label}</button>)}
       </div> : null}
       {pass && mode.pass ? <p className="notice">A membership or class pass is linked. Use the email on that pass.</p> : null}
+      {invalidPass && mode.pass ? <p className="notice error" role="alert">This pass link is invalid. Ask the studio for a new link or <Link href="/request">open standard booking</Link>.</p>:null}
       {error ? <Failure>{error}</Failure> : null}
       {savedLink ? <Link className="button primary" href={savedLink}>Open saved request</Link> : null}
     </div>
@@ -122,7 +130,8 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
       <div className="form-grid">
         <label className="field"><span>Name</span><input value={name} autoComplete="name" required maxLength={120} onChange={(event) => setName(event.target.value)}/></label>
         <label className="field"><span>Email</span><input value={email} type="email" autoComplete="email" required maxLength={254} onChange={(event) => setEmail(event.target.value)}/></label>
-        <label className="field"><span>Mobile number (optional)</span><input value={phone} type="tel" autoComplete="tel" maxLength={35} onChange={(event) => setPhone(event.target.value)}/></label>
+        <label className="field"><span>Mobile number{consent?"":" (optional)"}</span><input value={phone} type="tel" required={consent}
+          autoComplete="tel" maxLength={35} onChange={(event) => setPhone(event.target.value)}/></label>
         <label className="toggle-line"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)}/>
           <span>Request text updates about this booking<small>The studio confirms your number and permission first. Message and data rates may apply. Reply STOP to opt out.</small></span>
         </label>
@@ -140,7 +149,7 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
       </div>
       {fields.some((field) => field.type === "datetime") ? <p className="muted">Times shown in {timezone.replaceAll("_"," ")}.</p> : null}
       <div className="actions">
-        <button className="button primary" type="submit" disabled={busy || !!savedLink || !!mode.catalog && !selected}>
+        <button className="button primary" type="submit" disabled={busy || !!savedLink || !!mode.catalog && !selected || !!invalidPass && !!mode.pass}>
           {busy ? "Saving…" : mode.button}<Glyph name="right" size={17}/>
         </button>
       </div>

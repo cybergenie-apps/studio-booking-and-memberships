@@ -103,6 +103,7 @@ small { font-size:.8rem; color:var(--muted); }
 .flow-intro { position:sticky; top:23px; padding-top:6px; }
 .flow-intro h1 { margin:10px 0; }
 .flow-intro>p { color:var(--muted); }
+.flow-intro .notice a { text-decoration:underline; }
 .back-link { display:inline-flex; gap:5px;align-items:center;font-size:.87rem;font-weight:700;color:var(--accent);margin-bottom:12px; }
 .back-link:hover { text-decoration:underline; }
 .tab-list { display:flex; flex-wrap:wrap; gap:6px; }
@@ -117,9 +118,9 @@ small { font-size:.8rem; color:var(--muted); }
 .catalog-group legend { font-family:"Manrope Variable",sans-serif;font-size:1.08rem;font-weight:800; margin-bottom:10px; }
 .offer { display:flex;gap:9px;align-items:center;min-height:57px; padding:9px 10px;border:1px solid var(--line);border-radius:10px;cursor:pointer; }
 .offer:hover,.offer.chosen { border-color:var(--accent);background:color-mix(in srgb,var(--accent) 5%,white); }
-.offer>span:nth-child(2) { flex:1; }
+.offer>span:nth-child(2) { flex:1; min-width:0; overflow-wrap:anywhere; }
 .offer small { display:block; }
-.offer-price { color:var(--accent);font-weight:750; }
+.offer-price { color:var(--accent);font-weight:750;flex-shrink:0; }
 .auth-shell { padding:36px 16px; margin:0 auto;display:grid;place-items:start center; }
 .auth-card { width:min(100%,430px); padding:28px; }
 .auth-card h1 { margin:14px 0 8px; }

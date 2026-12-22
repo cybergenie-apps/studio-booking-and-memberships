@@ -33,7 +33,7 @@ export async function optionalActor() {
 }
 
 export function appResponse<T>(data: T, status = 200) {
-  return Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
+  return Response.json(data,{status,headers:{"Cache-Control":"no-store","X-Robots-Tag":"noindex, nofollow"}});
 }
 
 export async function jsonBody(request: Request) {

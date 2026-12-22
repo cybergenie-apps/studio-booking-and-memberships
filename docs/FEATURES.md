@@ -58,7 +58,7 @@ Clients choose a class or appointment and can opt into the waitlist.
 
 ### Activate a membership
 
-After checkout, the member can use the pass to book from their portal.
+Published plans show their price, billing cadence and class credits or unlimited access. After checkout, the member can use the pass to book from their portal.
 
 ![Active studio membership in the customer portal with a link to book using the pass](screenshots/active-membership.png)
 

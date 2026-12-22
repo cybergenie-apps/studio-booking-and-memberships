@@ -27,7 +27,7 @@ export function StudioTimetable({offers,visible,filters,onChange,render}:{
   return <>
     <div className="form-grid panel-gap studio-timetable-filters">
       {fields.map(({key,label})=><label className="field" key={key}><span>{label}</span>
-        <select value={filters[key]} onChange={event=>onChange({...filters,[key]:event.target.value})}><option value="">Any</option>
+        <select aria-label={label} value={filters[key]} onChange={event=>onChange({...filters,[key]:event.target.value})}><option value="">Any</option>
           {[...new Set(offers.map(row=>stringValue(row.detail[key])).filter(Boolean))].sort().map(item=><option key={item}>{item}</option>)}</select></label>)}
       <label className="field"><span>Date</span><input type="date" value={filters.day} onChange={event=>onChange({...filters,day:event.target.value})}/></label>
       <label className="field"><span>Starts after</span><input type="time" value={filters.time} onChange={event=>onChange({...filters,time:event.target.value})}/></label>
