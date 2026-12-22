@@ -1,5 +1,6 @@
 import { acceptStudioWaiver,studioWaiver } from "./studio-waivers";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
 import { isLinkedMember,labelFor, numberValue, stringValue } from "./model";
 import { admin, first, must, type AdminClient } from "./database";
@@ -14,6 +15,12 @@ function linkSecret() {
   const secret = process.env.APP_LINK_SECRET;
   if (!secret || secret.length < 32) throw new AppError("Configure APP_LINK_SECRET with at least 32 random characters.",503,"CONFIG");
   return secret;
+}
+
+export function intakeSourceBucket(request:Request) {
+  if (process.env.VERCEL!=="1") return null;
+  const ip=request.headers.get("x-vercel-forwarded-for")?.trim();
+  return ip && isIP(ip) ? createHmac("sha256",linkSecret()).update("intake-source:"+ip).digest("hex") : null;
 }
 
 export function modeFor(key: string) {
@@ -92,9 +99,21 @@ function inputValue(value: unknown): FieldValue {
   return null;
 }
 
-export async function submitIntake(input: IntakeInput,profile?:Profile|null) {
+export async function submitIntake(input: IntakeInput,profile?:Profile|null,sourceBucket?:string|null) {
   const db = admin();
   const mode = modeFor(input.mode);
+  const member=profile?.role==="customer" && profile.customer_id ? profile : null;
+  const fingerprint=createHmac("sha256",linkSecret()).update(member?"member:"+member.id+":"+input.email:"guest:"+input.email).digest("hex");
+  const token=createHmac("sha256",linkSecret()).update([
+    input.requestId,fingerprint,mode.pass && input.passToken?tokenHash(input.passToken):"",
+  ].join(":")).digest("base64url");
+  const resultFor=(row:AppRecord)=>({portal:"/portal/"+token,status:row.status,id:row.id});
+  const prior=must(await db.from("app_intake").select("record_id").eq("id",input.requestId).eq("bucket",fingerprint).maybeSingle());
+  if (prior) {
+    const row=await portalRecord(db,token);
+    if (row.id!==prior.record_id) throw new AppError("This request link is no longer available.",409,"STALE");
+    return resultFor(row);
+  }
   const entity = entityFor(mode.kind);
   const data = Object.fromEntries(Object.entries(input.data).filter(([key]) => mode.fields.includes(key)));
   const offer = input.offer ? await recordById(db,input.offer) : null;
@@ -145,7 +164,6 @@ export async function submitIntake(input: IntakeInput,profile?:Profile|null) {
   }
 
   let status = mode.status;
-  const member=profile?.role==="customer" && profile.customer_id ? profile : null;
   if (member) {
     const contact=await recordById(db,member.customer_id!);
     if (contact.kind!=="customer" || contact.status!=="active" ||
@@ -170,9 +188,6 @@ export async function submitIntake(input: IntakeInput,profile?:Profile|null) {
   if (mode.kind === "pass" && offer?.amount_cents === 0) status = "active";
   const rawTitle = input.title || (offer ? (mode.title ?? entity.label) + " · " + offer.title : entity.label + " from " + input.name);
   const title = rawTitle.slice(0,180);
-  const fingerprint = createHmac("sha256",linkSecret()).update(input.email).digest("hex");
-  const token = createHmac("sha256",linkSecret())
-    .update([input.requestId,fingerprint,member?.id??"",stringValue(data.pass)].join(":")).digest("base64url");
   const phone = input.phone ? e164(input.phone) : "";
   if (input.phone && !phone) throw new AppError("Enter a valid phone number with country code.");
   if (input.smsConsent && !phone) throw new AppError("Enter a mobile number to receive text updates.");
@@ -181,7 +196,8 @@ export async function submitIntake(input: IntakeInput,profile?:Profile|null) {
     return first(must(await db.rpc("app_create_intake",{
       p_key:input.requestId,p_bucket:fingerprint,p_contact:{name:input.name,email:input.email,phone,sms_consent:input.smsConsent},
       p_row:prepared.row,p_resources:prepared.resources,p_quantity:prepared.quantity,p_credit:prepared.credit,
-      p_token_hash:tokenHash(token),p_token_expires:new Date(Date.now()+30*86400000).toISOString(),p_actor:member?.id??null,
+      p_token_hash:tokenHash(token),p_token_expires:new Date(Date.now()+30*86400000).toISOString(),
+      p_actor:member?.id??null,p_source_bucket:sourceBucket??null,
     })) as AppRecord | AppRecord[]);
   };
   let row: AppRecord;
@@ -192,7 +208,7 @@ export async function submitIntake(input: IntakeInput,profile?:Profile|null) {
       row = await run("waitlisted");
     } else throw error;
   }
-  return {portal:"/portal/"+token,status:row.status,id:row.id};
+  return resultFor(row);
 }
 
 export async function portalView(db: AdminClient, row: AppRecord, profile?:Profile|null): Promise<PortalView> {
@@ -257,7 +273,7 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"wa
         data:{reservation:row.id,customer:row.customer_id,location:row.location_id,details:text}});
       await writePrepared(db,prepared,undefined,{origin:"guest"});
     } else {
-      must(await db.from("app_events").insert({record_id:row.id,type:"guest_message",detail:{message:text}}));
+      must(await db.rpc("app_add_guest_message",{p_token_hash:tokenHash(token),p_text:text}));
     }
     return {message:"Your message was shared."};
   }

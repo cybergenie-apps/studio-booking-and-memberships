@@ -577,6 +577,34 @@ testWithGuest("a filtered timetable only submits a visible selected class",async
   expect(rows.some(row=>row.kind==="enrollment"&&row.parent_id===session.id&&row.status==="reserved")).toBeTruthy();
 });
 
+testWithGuest("an accepted public request retries once and guest updates have a bounded window",async ({page,guest})=>{
+  await signIn(page);
+  const {admin,must,integrationsMode}=await import("../../lib/database");
+  expect(integrationsMode()).toBe("demo");
+  const db=admin();
+  const sessionResponse=await page.request.post("/api/record",{data:{kind:"session",title:"Request retry class",status:"open",
+    data:{location:fixture.ids.site,starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,capacity:1,amount:"0",public:true}}});
+  expect(sessionResponse.ok()).toBeTruthy();
+  const session=await sessionResponse.json() as AppRecord;
+  const input={requestId:randomUUID(),mode:"class",offer:session.id,name:"Retry guest",email:uniqueEmail("retry"),data:{}};
+  const registration=await guest.request.post("/api/intake",{data:input});
+  expect(registration.ok(),await registration.text()).toBeTruthy();
+  const first=await registration.json();
+  const second=await guest.request.post("/api/intake",{data:input});
+  expect(second.ok(),await second.text()).toBeTruthy();
+  expect(await second.json()).toEqual(first);
+  expect((must(await db.from("app_messages").select("id").eq("record_id",first.id))??[])).toHaveLength(1);
+  const token=(first.portal as string).split("/").at(-1)!;
+  for(let index=0;index<12;index++) {
+    const update=await guest.request.post("/api/portal",{data:{token,command:"message",text:"Synthetic visit update"}});
+    expect(update.ok()).toBeTruthy();
+  }
+  const limited=await guest.request.post("/api/portal",{data:{token,command:"message",text:"Another update"}});
+  expect(limited.status()).toBe(429);
+  expect((await limited.json()).code).toBe("RATE_LIMIT");
+  expect((must(await db.from("app_events").select("id").eq("record_id",first.id).eq("type","guest_message"))??[])).toHaveLength(12);
+});
+
 test("staff reservations with a pass require its member and a credit",async ({page})=>{
   await signIn(page);
   async function create(kind:string,title:string,status:string,data:Record<string,unknown>) {

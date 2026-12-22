@@ -9,14 +9,14 @@ import { memberLink } from "@/lib/member-access";
 import { offlinePayment, reverseOfflinePayment } from "@/lib/offline-payments";
 import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
 import { actor, appResponse, authClient, jsonBody, optionalActor, route, sameOrigin } from "@/lib/http";
-import { portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
+import { intakeSourceBucket, portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
 import { handleTwilioSms, handleTwilioStatus, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
 import { handleTwilioVoice } from "@/lib/twilio";
 import { paymentPurposes, type Profile } from "@/lib/model";
 import { exportRecords, fileDownload, importRecords, inviteTeam, processScheduledRecords, publishUpdates,
   recordDetails, shareRecord, teamDirectory, uploadFile } from "@/lib/operations";
 import { beginCheckout, completeDemoPayment, handleStripeWebhook, manageSubscription, refundPayment } from "@/lib/payments";
-import { assertOperator, defaultZone, listWorkspace, recordById, saveRecord, visibleRecord } from "@/lib/records";
+import { assertOperator, defaultZone, definition, listWorkspace, recordById, saveRecord, visibleRecord } from "@/lib/records";
 import { AppError, draftSchema, intakeSchema, parse, uuid } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
@@ -135,10 +135,12 @@ async function handlePost(request:Request, path:string[]) {
   if (action === "auth") return doAuth(input);
   if (action === "intake") {
     const data = parse(intakeSchema,input);
-    const saved = await submitIntake(data,await optionalActor());
-    const row = await recordById(admin(),saved.id);
-    const notices = await Promise.allSettled([queueUpdate(row,"public-intake"),queueMaintenanceAlert(row)]);
-    if (notices.some((result)=>result.status==="rejected")) console.warn("Could not queue a public intake notification");
+    const saved = await submitIntake(data,await optionalActor(),intakeSourceBucket(request));
+    if (definition.slug!=="studio-booking") {
+      const row = await recordById(admin(),saved.id);
+      const notices = await Promise.allSettled([queueUpdate(row,"public-intake"),queueMaintenanceAlert(row)]);
+      if (notices.some((result)=>result.status==="rejected")) console.warn("Could not queue a public intake notification");
+    }
     return appResponse(saved,201);
   }
   if (action === "portal") {

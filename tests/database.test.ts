@@ -199,6 +199,47 @@ if (definition.slug === "studio-booking") {
 }
 
 const ownerId = (JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {owner:string}).owner;
+{
+  const anchor=randomUUID(),classId=randomUUID(),requestId=randomUUID(),memberVisit=randomUUID();
+  const source="a".repeat(64);
+  const intake=(bucket:string,sourceBucket:string|null)=>db.rpc("app_create_intake",{
+    p_key:requestId,p_bucket:bucket,p_contact:{name:"Synthetic guest",email:"request@example.test"},
+    p_row:{id:randomUUID(),kind:"enrollment",title:"Synthetic booking",status:"reserved",version:0,parent_id:classId,
+      location_id:fixture.ids.site,starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,data:{session:classId}},
+    p_resources:[classId],p_quantity:1,p_credit:null,p_token_hash:"b".repeat(64),
+    p_token_expires:new Date(Date.now()+1800000).toISOString(),p_source_bucket:sourceBucket,
+  });
+  try {
+    must(await db.from("app_records").insert([{id:anchor,kind:"sale",title:"Rate history fixture",status:"open"},
+      {id:classId,kind:"session",title:"Rate check class",status:"open",location_id:fixture.ids.site,
+        starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,data:{capacity:4,public:true}}]));
+    const samples=Array.from({length:300},(_,index)=>({id:randomUUID(),record_id:anchor,bucket:"sample:"+index,
+      source_bucket:index<12?source:null,offer_id:index<150?classId:null}));
+    must(await db.from("app_intake").insert(samples.slice(0,12)));
+    assert.match((await intake("different-email",source)).error?.message??"",/RATE_LIMIT:/);
+    must(await db.from("app_intake").insert(samples.slice(12,150)));
+    assert.match((await intake("different-email",null)).error?.message??"",/RATE_LIMIT:/);
+    must(await db.from("app_intake").update({offer_id:null}).eq("record_id",anchor));
+    must(await db.from("app_intake").insert(samples.slice(150)));
+    assert.match((await intake("different-email",null)).error?.message??"",/RATE_LIMIT:/);
+    assert.deepEqual(must(await db.from("app_records").select("id").eq("parent_id",classId)),[]);
+    must(await db.rpc("app_create_intake",{
+      p_key:randomUUID(),p_bucket:"verified-member",p_contact:{name:"Synthetic member",email:fixture.guestEmail},
+      p_row:{id:memberVisit,kind:"enrollment",title:"Member booking",status:"reserved",version:0,parent_id:classId,
+        customer_id:fixture.ids.member,location_id:fixture.ids.site,starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,
+        data:{session:classId,customer:fixture.ids.member}},
+      p_resources:[classId],p_quantity:1,p_credit:null,p_token_hash:"c".repeat(64),
+      p_token_expires:new Date(Date.now()+1800000).toISOString(),p_actor:auth.data.user!.id,
+    }));
+    assert.equal((must(await db.from("app_records").select("customer_id").eq("id",memberVisit).single()))?.customer_id,fixture.ids.member);
+    console.log("✓ Independent public request budgets bound anonymous writes");
+  } finally {
+    must(await db.from("app_messages").delete().eq("record_id",memberVisit));
+    must(await db.from("app_records").delete().eq("id",memberVisit));
+    must(await db.from("app_records").delete().in("id",[anchor,classId]));
+  }
+}
+
 const offlineId = randomUUID();
 const invoice = first(must(await db.from("app_records").insert({kind:"invoice",title:"Synthetic offline payment test",
   status:"open",amount_cents:5000}).select("*").single()) as AppRecord|null);
