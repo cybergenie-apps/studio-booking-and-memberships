@@ -140,11 +140,10 @@ begin
           previous_credit_cycle:=greatest(previous_credit_cycle,least(legacy_zero_bound,legacy_billing_time));
         end if;
         previous_credit_cycle:=coalesce(previous_credit_cycle,legacy_billing_time);
-        -- Old receipts don't carry the invoice creation time. A newer paid
-        -- event with an overlapping invoice date cannot establish a new cycle.
+        -- Old receipts don't carry the invoice creation time. Any distinct
+        -- invoice overlapping the known bound cannot establish a new cycle.
         uncertain_legacy_cycle:=item.status not in ('cancelled','archived','ended') and
-          (previous_credit_cycle is null or (billing_cycle<=previous_credit_cycle and
-            incoming.occurred_at>coalesce(legacy_billing_time,previous_credit_cycle)));
+          (previous_credit_cycle is null or billing_cycle<=previous_credit_cycle);
       end if;
       insert into public.app_provider_events(provider,id,category) values('stripe_renewal',incoming.checkout,'renewal')
         on conflict do nothing;

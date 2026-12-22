@@ -211,7 +211,8 @@ if (definition.slug === "studio-booking") {
 for(const scenario of [
   {status:"overdue",paymentStatus:"failed",cycle:1,priorPaid:10,lastBilling:20,created:19,paid:25,expected:"active",nextCycle:2},
   {status:"overdue",paymentStatus:"failed",cycle:1,priorPaid:30,lastBilling:35,created:20,paid:40,expected:"needs_review",nextCycle:1},
-  {status:"active",paymentStatus:"paid",cycle:2,priorPaid:100,lastBilling:300,created:200,paid:250,expected:"active",nextCycle:2},
+  {status:"overdue",paymentStatus:"failed",cycle:1,priorPaid:30,lastBilling:50,created:20,paid:40,expected:"needs_review",nextCycle:1},
+  {status:"active",paymentStatus:"paid",cycle:2,priorPaid:100,lastBilling:300,created:200,paid:250,expected:"needs_review",nextCycle:2},
 ]) {
   const id=randomUUID(),event="evt_legacy_cycle_"+id,invoice="renewal:"+id;
   const legacyAt=new Date(scenario.lastBilling*1000).toISOString();
