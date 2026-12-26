@@ -3,7 +3,22 @@ import { existsSync } from "node:fs";
 import { loadEnvFile } from "node:process";
 
 if (existsSync(".env.local")) loadEnvFile(".env.local");
-const url = process.env.APP_URL ?? "http://127.0.0.1:3000";
+function loopbackUrl(value:string|undefined) {
+  try {
+    const url = new URL(value ?? "");
+    if (url.protocol === "http:" && ["127.0.0.1","localhost","[::1]"].includes(url.hostname) &&
+        !url.username && !url.password && url.href === url.origin+"/") return url;
+  } catch {
+    // Invalid configuration is reported without printing the input URL.
+  }
+}
+
+const app = loopbackUrl(process.env.APP_URL);
+const database = loopbackUrl(process.env.NEXT_PUBLIC_SUPABASE_URL);
+if (process.env.INTEGRATIONS_MODE !== "demo" || process.env.VERCEL_ENV === "production" || !app || !database) {
+  throw new Error("Browser tests require demo mode and loopback app and Supabase URLs. Run the local demo setup first.");
+}
+const hostname = app.hostname === "[::1]" ? "::1" : app.hostname;
 
 export default defineConfig({
   testDir:"tests/browser",
@@ -13,14 +28,14 @@ export default defineConfig({
   expect:{timeout:10000},
   reporter:[["list"],["html",{open:"never"}]],
   use:{
-    baseURL:url,headless:true,actionTimeout:12000,navigationTimeout:25000,trace:"retain-on-failure",screenshot:"only-on-failure",
+    baseURL:app.origin,headless:true,actionTimeout:12000,navigationTimeout:25000,trace:"retain-on-failure",screenshot:"only-on-failure",
     viewport:{width:1360,height:940},
     channel:process.env.PLAYWRIGHT_CHROME === "1" ? "chrome" : undefined,
     launchOptions:process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH}:undefined,
   },
   webServer:{
-    command:existsSync(".next/BUILD_ID") ? "npm run start -- --hostname 127.0.0.1" : "npm run dev -- --hostname 127.0.0.1",
-    url:url+"/api/health",timeout:120000,reuseExistingServer:!process.env.CI,
+    command:`npm run build && npm run start -- --hostname ${hostname} --port ${app.port || "80"}`,
+    url:app.origin+"/api/health",timeout:300000,reuseExistingServer:false,
     stdout:"pipe",stderr:"pipe",
   },
 });

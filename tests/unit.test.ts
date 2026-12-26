@@ -1,6 +1,7 @@
 import { prepareTwilioSms, submitTwilioSms, twilioInboundMessageTime } from "../lib/twilio";
 import { weeklySlots } from "../lib/weekly-sessions";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { definition } from "../lib/definition";
 import type { AppDefinition, Entity } from "../lib/model";
@@ -190,4 +191,23 @@ test("Twilio consent uses the verified inbound Message resource time", async (t)
   assert.equal(await twilioInboundMessageTime(message.sid, message.from), null);
   response = new Response(null, { status: 503 });
   assert.equal(await twilioInboundMessageTime(message.sid, message.from), null);
+});
+
+test("browser configuration rejects non-demo and non-loopback targets before launching", () => {
+  const demo = {...process.env,APP_URL:"http://127.0.0.1:3180",NEXT_PUBLIC_SUPABASE_URL:"http://127.0.0.1:54321",
+    INTEGRATIONS_MODE:"demo",VERCEL_ENV:""};
+  const load = (overrides:Record<string,string|undefined>) => spawnSync(process.execPath,["--import","tsx","playwright.config.ts"],{
+    env:{...demo,...overrides},encoding:"utf8",
+  });
+  assert.equal(load({}).status,0,"A locally configured demo is accepted.");
+  for (const overrides of [
+    {APP_URL:"https://studio.example.invalid"},
+    {NEXT_PUBLIC_SUPABASE_URL:"https://studio-db.example.invalid"},
+    {INTEGRATIONS_MODE:"disabled"},
+    {VERCEL_ENV:"production"},
+  ]) {
+    const result = load(overrides);
+    assert.equal(result.status,1,"An unsafe browser config must fail while loading.");
+    assert.match(result.stderr,/Browser tests require demo mode and loopback/);
+  }
 });
