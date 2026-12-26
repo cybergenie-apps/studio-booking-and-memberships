@@ -175,3 +175,28 @@ try {
   must(await db.from("app_payments").delete().eq("record_id",invoice.id));
   must(await db.from("app_records").delete().eq("id",invoice.id));
 }
+
+{
+  const visit = {id:randomUUID(),kind:"enrollment",title:"Synthetic waiver visit",status:"reserved",
+    customer_id:fixture.ids.member,data:{waiver_revision:"database-check-in-test",waiver_text:"Fictional terms."}};
+  const unsignedId = randomUUID();
+  const noWaiverId = randomUUID();
+  try {
+    const unsigned = await db.from("app_records").insert({...visit,id:unsignedId,status:"checked_in"});
+    assert.match(unsigned.error?.message ?? "",/^WAIVER:/,"An unsigned visit cannot be created as checked in.");
+    must(await db.from("app_records").insert(visit));
+    must(await db.rpc("app_sign_studio_waiver",{
+      p_enrollment:visit.id,p_revision:visit.data.waiver_revision,p_name:"Synthetic Member",
+      p_digest:"a".repeat(64),p_expected_customer:visit.customer_id,p_member:null,
+    }));
+    const reassigned = await db.from("app_records")
+      .update({customer_id:fixture.ids.other,status:"checked_in"}).eq("id",visit.id);
+    assert.match(reassigned.error?.message ?? "",/^WAIVER:/,"The previous attendee's signature does not cover the new attendee.");
+    must(await db.from("app_records").update({status:"checked_in"}).eq("id",visit.id));
+    must(await db.from("app_records").insert({...visit,id:noWaiverId,status:"checked_in",data:{}}));
+    console.log("✓ Check-in requires a waiver for the final visit and attendee when the class requires one");
+  } finally {
+    must(await db.from("app_studio_waivers").delete().eq("enrollment_id",visit.id));
+    must(await db.from("app_records").delete().in("id",[visit.id,unsignedId,noWaiverId]));
+  }
+}
