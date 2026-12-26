@@ -29,8 +29,8 @@ export async function studioMemberProfile(profile:Profile,id:string) {
     upcoming:!!row.starts_at && Date.parse(row.starts_at)>=now && ["payment_due","reserved","waitlisted"].includes(row.status),
     waiver:signed.get(row.id)?.signed_at ?? (row.data.waiver_revision?"outstanding":null),
   }));
-  const waiverHistory=[...new Map([...signed.values()].map(row=>[row.revision,{
-    revision:row.revision,signedAt:row.signed_at,signedBy:row.signed_name,
+  const waiverHistory=[...new Map([...signed.values()].map(row=>[row.signed_enrollment_id+":"+row.revision,{
+    id:row.signed_enrollment_id+":"+row.revision,revision:row.revision,signedAt:row.signed_at,signedBy:row.signed_name,
   }])).values()].sort((a,b)=>b.signedAt.localeCompare(a.signedAt));
   return {visits,waiverHistory,passes:passes.map(row=>({
     id:row.id,title:row.title,status:row.status,expires:row.data.expires_on,

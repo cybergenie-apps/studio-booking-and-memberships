@@ -105,7 +105,7 @@ Open **Schedule rules** and choose an existing class. Set the publication horizo
 
 Invite a member account linked to the studio contact. After sign-in, the member sees upcoming visits, visit history, memberships and remaining pack credits. Selecting a record opens its private customer controls.
 
-In **Waivers**, publish the terms and select the waiver on a class. The booking page preserves the terms version. A member can sign from the booking link, and the same revision covers later visits. The class roster and member history use the same signature by member and waiver revision. A new revision requires a fresh signature for new bookings. Staff can review the signed date and signer in **Waiver history**.
+In **Waivers**, publish the terms and select the waiver on a class. The booking page preserves the terms version. Guests can sign a waiver for the booked visit. To reuse a waiver for the same terms, a member signs while signed into their linked account and books or opens the visit through that account. The roster and member history show the signature that covers each visit. A new revision requires a fresh signature for new bookings. Older signatures remain on file for their original visit and require verified signing before reuse. Staff can review the signed date and signer in **Waiver history**.
 
 Set **Early cancellation hours** and optionally **Keep the credit on a late cancel** on a class. The policy is recorded with the enrollment. On-time cancellations release the seat and any reserved credit. A configured late cancellation releases the seat and retains the credit used for the booking.
 

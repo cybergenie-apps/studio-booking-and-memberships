@@ -87,7 +87,7 @@ function inputValue(value: unknown): FieldValue {
   return null;
 }
 
-export async function submitIntake(input: IntakeInput) {
+export async function submitIntake(input: IntakeInput,profile:Profile|null) {
   const db = admin();
   const mode = modeFor(input.mode);
   const entity = entityFor(mode.kind);
@@ -162,6 +162,9 @@ export async function submitIntake(input: IntakeInput) {
   if (input.smsConsent && !phone) throw new AppError("Enter a mobile number to receive text updates.");
   const run = async (nextStatus: string) => {
     const prepared = await prepareRecord(db,{id:randomUUID(),kind:mode.kind,title,status:nextStatus,data});
+    if (mode.kind === "enrollment" && profile?.role === "customer" && profile.customer_id) {
+      prepared.row.data.waiver_member = profile.customer_id;
+    }
     return first(must(await db.rpc("app_create_intake",{
       p_key:input.requestId,p_bucket:fingerprint,p_contact:{name:input.name,email:input.email,phone,sms_consent:input.smsConsent},
       p_row:prepared.row,p_resources:prepared.resources,p_quantity:prepared.quantity,p_credit:prepared.credit,
@@ -179,7 +182,7 @@ export async function submitIntake(input: IntakeInput) {
   return {portal:"/portal/"+token,status:row.status,id:row.id};
 }
 
-export async function portalView(db: AdminClient, row: AppRecord): Promise<PortalView> {
+export async function portalView(db: AdminClient, row: AppRecord, profile:Profile|null): Promise<PortalView> {
   const entity = entityFor(row.kind);
   const expired = row.hold_until && Date.parse(row.hold_until) <= Date.now();
   const data: RecordData = {};
@@ -199,10 +202,13 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
   }
   data.timezone = row.data.timezone ?? null;
   data.payment_status = row.data.payment_status ?? null;
-  const signedWaiver = await studioWaiver(db,row);
+  const linkedMember = profile?.role === "customer" && !!row.customer_id && profile.customer_id === row.customer_id;
+  const signedWaiver = await studioWaiver(db,row,linkedMember);
   if (row.kind==="enrollment" && row.data.waiver_text) {
     data.waiver_text=row.data.waiver_text;
-    data.waiver_name=signedWaiver?.signed_name ?? null;
+    data.waiver_name=signedWaiver && (linkedMember || !signedWaiver.member_verified) ? signedWaiver.signed_name : null;
+    data.waiver_coverage=signedWaiver ? (linkedMember && signedWaiver.member_verified ? "member" : "visit") : null;
+    data.waiver_linked_member=linkedMember;
   }
   return {
     id:row.id,kind:row.kind,title:row.title,status:expired ? "expired" : row.status,amount_cents:row.amount_cents,
@@ -214,16 +220,16 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
     canMessage:["reservation","ticket","event","inquiry","request","enrollment"].includes(row.kind) &&
       !["cancelled","refunded","closed","completed","expired"].includes(row.status),
     canWaive:row.kind==="enrollment" && ["payment_due","reserved","waitlisted"].includes(row.status) &&
-      !!row.data.waiver_text && !signedWaiver && !expired,
+      !!row.data.waiver_text && (!signedWaiver || linkedMember && !signedWaiver.member_verified) && !expired,
     payments:expired ? [] : allowedPayments(entity,row).map(({purpose,label,amount}) => ({purpose,label,amount})),
   };
 }
 
-export async function portalAction(token: string, command: "accept"|"cancel"|"waiver"|"message", text: string) {
+export async function portalAction(token: string, command: "accept"|"cancel"|"waiver"|"message", text: string,profile:Profile|null) {
   const db = admin();
   const row = await portalRecord(db,token);
   const entity = entityFor(row.kind);
-  const view = await portalView(db,row);
+  const view = await portalView(db,row,profile);
   if (command === "message" && view.canMessage && text.trim()) {
     if (row.kind === "reservation") {
       const prepared = await prepareRecord(db,{kind:"change_request",title:"Guest change · " + row.title.slice(0,150),
@@ -243,7 +249,7 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"wa
     return {message:labelFor(entity.guestAccept!.to) + "."};
   }
   if (command === "waiver" && view.canWaive && text.trim()) {
-    await acceptStudioWaiver(db,row,text);
+    await acceptStudioWaiver(db,row,text,profile?.id ?? null);
     return {message:"Waiver recorded."};
   }
   if (command === "cancel" && view.canCancel) {

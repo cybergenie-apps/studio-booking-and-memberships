@@ -21,7 +21,7 @@ export async function recordDetails(profile:Profile,id:string) {
   assertReader(profile,row);
   const files = must(await db.from("app_files").select("id,filename,mime,created_at")
     .eq("record_id",id).order("created_at",{ascending:false}).limit(30)) as FileRow[];
-  if (profile.role === "customer") return {view:await portalView(db,row),files:[],events:[],messages:[],payments:[]};
+  if (profile.role === "customer") return {view:await portalView(db,row,profile),files:[],events:[],messages:[],payments:[]};
   let eventQuery = db.from("app_events").select("id,actor_id,type,detail,created_at").eq("record_id",id);
   if (profile.role === "vendor" || profile.role==="instructor") eventQuery = eventQuery.in("type",["created","status_changed","updated"]);
   const events = must(await eventQuery.order("id",{ascending:false}).limit(30)) as EventRow[];
