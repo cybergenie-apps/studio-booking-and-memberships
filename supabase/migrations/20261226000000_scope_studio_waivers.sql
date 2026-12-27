@@ -28,7 +28,8 @@ where e.id=w.enrollment_id and e.customer_id=w.customer_id
         where changed.record_id=e.id and changed.type in ('updated','status_changed') and changed.id>signed.id
           and not (changed.type='status_changed' and (
             changed.detail @> '{"origin":"waitlist_auto","from":"waitlisted"}' or
-            changed.detail @> '{"origin":"schedule","to":"expired"}'
+            changed.detail @> '{"origin":"schedule","to":"expired"}' or
+            changed.detail @> '{"origin":"guest","to":"cancelled"}'
           ))
       )
   );
