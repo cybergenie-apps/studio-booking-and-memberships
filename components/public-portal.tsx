@@ -3,12 +3,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { definition } from "@/lib/definition";
-import type { AppDefinition, PaymentPurpose, PortalView } from "@/lib/model";
+import type { AppDefinition, PaymentPurpose, PortalCommand, PortalView } from "@/lib/model";
 import { stringValue } from "@/lib/model";
 import { displayDate, displayDetail, Failure, Glyph, lineItems, messageOf, Money, requestJson, sendFile, Status } from "./ui";
 
 const app:AppDefinition = definition;
-type PortalCommand = "accept" | "waiver" | "message" | "cancel";
+type PortalForm = Exclude<PortalCommand,"use_waiver">;
 type Checkout = {payment:string;amount:number;mode:"demo"|"stripe";url:string|null};
 
 export function PublicPortal({token}:{token:string}) {
@@ -17,7 +17,7 @@ export function PublicPortal({token}:{token:string}) {
   const [error,setError] = useState("");
   const [notice,setNotice] = useState("");
   const [busy,setBusy] = useState(false);
-  const [command,setCommand] = useState<PortalCommand|null>(null);
+  const [command,setCommand] = useState<PortalForm|null>(null);
   const [formText,setFormText] = useState("");
   const [checkout,setCheckout] = useState<Checkout|null>(null);
   const route = "portal?token="+encodeURIComponent(token);
@@ -33,11 +33,10 @@ export function PublicPortal({token}:{token:string}) {
   const entity = app.entities.find((entry) => entry.key === record?.kind);
   const zone = stringValue(record?.data.timezone) || "America/Los_Angeles";
   const lines = lineItems(record?.data.line_items);
-  async function update(event:FormEvent) {
-    event.preventDefault();
+  async function update(command:PortalCommand,text:string) {
     setBusy(true);setError("");setNotice("");
     try {
-      const result = await requestJson<{message:string}>("portal",{token,command,text:formText});
+      const result = await requestJson<{message:string}>("portal",{token,command,text,version:record?.data.waiver_version});
       setView(await requestJson<PortalView>(route));
       setNotice(result.message);setCommand(null);setFormText("");
     } catch(error) { setError(messageOf(error)); }
@@ -123,6 +122,8 @@ export function PublicPortal({token}:{token:string}) {
       <div className="actions portal-actions">
         {record.canAccept ? <button className="button primary" onClick={() => {setCommand("accept");setFormText("");}}>{entity.guestAccept?.label}</button> : null}
         {record.canWaive ? <button className="button primary" onClick={() => {setCommand("waiver");setFormText("");}}>Sign waiver</button> : null}
+        {record.canApplyWaiver ? <button className="button primary" type="button" disabled={busy}
+          onClick={() => void update("use_waiver","")}>Use my member waiver</button> : null}
         {!checkout ? record.payments.map((payment) => <button key={payment.purpose} className="button primary" disabled={busy}
           onClick={() => startPayment(payment.purpose)}>{payment.label} · {Money(payment.amount)}</button>) : null}
         {record.canMessage ? <button className="button subtle" onClick={() => {setCommand("message");setFormText("");}}>
@@ -137,7 +138,7 @@ export function PublicPortal({token}:{token:string}) {
         <h2>Local test checkout</h2><p>Amount {Money(checkout.amount)}. This simulates a signed Stripe event.</p>
         <button className="button primary" type="button" disabled={busy} onClick={completePayment}>Complete test payment</button>
       </div> : null}
-      {command ? <form className="panel pad panel-gap" onSubmit={update}>
+      {command ? <form className="panel pad panel-gap" onSubmit={(event:FormEvent) => {event.preventDefault();void update(command,formText);}}>
         <h2>{command === "accept" ? "Review and accept" : command === "waiver" ? "Sign the waiver" :
           command === "message" ? "Send your update" : "Confirm cancellation"}</h2>
         {command === "accept" || command === "waiver" ? <>

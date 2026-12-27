@@ -209,10 +209,14 @@ export async function prepareRecord(
   }
   if (previous?.status !== status && ["closed","completed","complete"].includes(status)) data.completed_at = new Date().toISOString();
 
-  if (entity.key==="enrollment" && previous && previous.customer_id !== customer) delete data.waiver_member;
-  if (entity.key==="enrollment" && occurrence && (!previous || previous.parent_id !== parentId)) {
+  if (entity.key==="enrollment" && !previous && occurrence) {
     data.cancel_hours = numberValue(occurrence.data.cancel_hours);
     data.keep_late_credit = occurrence.data.keep_late_credit===true;
+  }
+  if (entity.key==="enrollment" && previous && (previous.customer_id !== customer || previous.parent_id !== parentId)) {
+    delete data.waiver_member;
+  }
+  if (entity.key==="enrollment" && occurrence && (!previous || previous.parent_id !== parentId)) {
     delete data.waiver_revision;
     delete data.waiver_text;
     const id = stringValue(occurrence.data.waiver);

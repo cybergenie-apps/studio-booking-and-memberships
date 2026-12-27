@@ -424,6 +424,7 @@ testWithGuest("an assigned instructor can check in a named attendee and cannot o
 });
 
 testWithGuest("guest waivers cover one visit and linked members can reuse the same revision",async ({page,guest})=>{
+  await guest.setViewportSize({width:390,height:844});
   async function sessionUser(browserPage:Page,email:string) {
     const response=await browserPage.request.post("/api/auth",{data:{command:"password",email,password:fixture.password}});
     expect(response.status()).toBe(200);
@@ -457,8 +458,10 @@ testWithGuest("guest waivers cover one visit and linked members can reuse the sa
   const repeatClass=await session("Repeat mobility class",2);
   const second=await book("Repeat waiver visit",repeatClass.id);
   await openVisit(first);
+  await expect(guest.getByText("Sign in with your member account before signing to reuse this waiver at future visits.")).toBeVisible();
   await sign();
   await expect(guest.getByText("Waiver signed for this visit.",{exact:true})).toBeVisible();
+  await guest.screenshot({path:"artifacts/guest-visit-waiver.png",animations:"disabled",fullPage:true});
   await openVisit(second);
   await expect(guest.getByRole("button",{name:"Sign waiver",exact:true})).toBeVisible();
 
@@ -466,6 +469,18 @@ testWithGuest("guest waivers cover one visit and linked members can reuse the sa
   await openVisit(first,true);
   await sign();
   await expect(guest.getByText("Your member waiver covers this visit.",{exact:true})).toBeVisible();
+  await sessionUser(guest,fixture.otherEmail);
+  await openVisit(second);
+  await expect(guest.getByRole("button",{name:"Sign waiver",exact:true})).toBeVisible();
+  await expect(guest.getByRole("button",{name:"Use my member waiver",exact:true})).toHaveCount(0);
+  await sessionUser(guest,fixture.guestEmail);
+  await openVisit(second);
+  const reuse=guest.getByRole("button",{name:"Use my member waiver",exact:true});
+  await reuse.focus();
+  await expect(reuse).toBeFocused();
+  await guest.screenshot({path:"artifacts/apply-member-waiver.png",animations:"disabled",fullPage:true});
+  await reuse.press("Enter");
+  await expect(guest.getByRole("status").filter({hasText:"Member waiver applied."})).toBeVisible();
   await openVisit(second,true);
   await expect(guest.getByText("Your member waiver covers this visit.",{exact:true})).toBeVisible();
   const publicClass=await session("Signed-in timetable class",4);
@@ -473,6 +488,7 @@ testWithGuest("guest waivers cover one visit and linked members can reuse the sa
     name:"Demo Studio Member",email:fixture.guestEmail,data:{}}});
   expect(booked.status()).toBe(201);
   await guest.goto((await booked.json()).portal);
+  await reuse.click();
   await expect(guest.getByText("Your member waiver covers this visit.",{exact:true})).toBeVisible();
 
   const revised=await page.request.post("/api/record",{data:{id:waiver.id,kind:waiver.kind,title:waiver.title,version:waiver.version,
@@ -482,7 +498,10 @@ testWithGuest("guest waivers cover one visit and linked members can reuse the sa
   const history=await page.request.get("/api/studio/member?id="+member);
   expect(history.ok(),await history.text()).toBeTruthy();
   const profile=await history.json();
-  expect(profile.waiverHistory).toEqual(expect.arrayContaining([expect.objectContaining({signedBy:"Demo Studio Member"})]));
+  expect(profile.waiverHistory).toEqual(expect.arrayContaining([
+    expect.objectContaining({signedBy:"Demo Studio Member",memberVerified:false}),
+    expect.objectContaining({signedBy:"Demo Studio Member",memberVerified:true}),
+  ]));
   expect(profile.visits.find((row:{id:string})=>row.id===second.id)?.waiver).toBe(
     profile.visits.find((row:{id:string})=>row.id===first.id)?.waiver);
   expect(profile.visits.find((row:{id:string})=>row.id===third.id)?.waiver).toBe("outstanding");

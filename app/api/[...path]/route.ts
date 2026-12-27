@@ -135,19 +135,20 @@ async function handlePost(request:Request, path:string[]) {
   if (action === "auth") return doAuth(input);
   if (action === "intake") {
     const data = parse(intakeSchema,input);
-    const saved = await submitIntake(data,data.mode === "class" ? await optionalActor() : null);
+    const saved = await submitIntake(data);
     const row = await recordById(admin(),saved.id);
     const notices = await Promise.allSettled([queueUpdate(row,"public-intake"),queueMaintenanceAlert(row)]);
     if (notices.some((result)=>result.status==="rejected")) console.warn("Could not queue a public intake notification");
     return appResponse(saved,201);
   }
   if (action === "portal") {
-    const body = parse(z.object({token,command:z.enum(["accept","cancel","waiver","message"]),
-      text:z.string().trim().max(1500).default("")}),input);
+    const body = parse(z.object({token,command:z.enum(["accept","cancel","waiver","use_waiver","message"]),
+      text:z.string().trim().max(1500).default(""),version:z.number().int().nonnegative().optional()}),input);
     if (["accept","waiver"].includes(body.command) && (body.text.length < 2 || body.text.length > 120)) {
       throw new AppError("Enter your full name to sign.");
     }
-    return appResponse(await portalAction(body.token,body.command,body.text,body.command === "waiver" ? await optionalActor() : null));
+    const waiverCommand = body.command === "waiver" || body.command === "use_waiver";
+    return appResponse(await portalAction(body,waiverCommand ? await optionalActor() : null));
   }
   if (action === "payments/start") {
     const body = parse(checkoutSchema,input);

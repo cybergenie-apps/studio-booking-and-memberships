@@ -178,20 +178,30 @@ try {
 
 {
   const visit = {id:randomUUID(),kind:"enrollment",title:"Synthetic waiver visit",status:"reserved",
-    customer_id:fixture.ids.member,data:{waiver_revision:"database-check-in-test",waiver_text:"Fictional terms."}};
+    customer_id:fixture.ids.member,parent_id:fixture.ids.offer,data:{waiver_revision:"database-check-in-test",waiver_text:"Fictional terms."}};
   const unsignedId = randomUUID();
   const noWaiverId = randomUUID();
+  const waiverRequest = {p_enrollment:visit.id,p_revision:visit.data.waiver_revision,p_name:"Synthetic Member",
+    p_digest:"a".repeat(64),p_version:1,p_member:null};
   try {
     const unsigned = await db.from("app_records").insert({...visit,id:unsignedId,status:"checked_in"});
     assert.match(unsigned.error?.message ?? "",/^WAIVER:/,"An unsigned visit cannot be created as checked in.");
     must(await db.from("app_records").insert(visit));
-    must(await db.rpc("app_sign_studio_waiver",{
-      p_enrollment:visit.id,p_revision:visit.data.waiver_revision,p_name:"Synthetic Member",
-      p_digest:"a".repeat(64),p_expected_customer:visit.customer_id,p_member:null,
-    }));
+    must(await db.rpc("app_sign_studio_waiver",waiverRequest));
     const reassigned = await db.from("app_records")
       .update({customer_id:fixture.ids.other,status:"checked_in"}).eq("id",visit.id);
     assert.match(reassigned.error?.message ?? "",/^WAIVER:/,"The previous attendee's signature does not cover the new attendee.");
+    const moved = await db.from("app_records")
+      .update({parent_id:fixture.ids.primary,status:"checked_in"}).eq("id",visit.id);
+    assert.match(moved.error?.message ?? "",/^WAIVER:/,"A guest signature remains with the class it covered.");
+    const signedIn = auth.data.user!.id;
+    must(await db.rpc("app_sign_studio_waiver",{...waiverRequest,p_member:signedIn}));
+    must(await db.from("app_records").insert({...visit,id:unsignedId,parent_id:fixture.ids.primary}));
+    const reuse = {...waiverRequest,p_enrollment:unsignedId,p_name:null,p_digest:null};
+    const guestReuse = await db.rpc("app_sign_studio_waiver",reuse);
+    assert.match(guestReuse.error?.message ?? "",/^WAIVER:/,"An ordinary guest cannot reuse a member signature.");
+    must(await db.rpc("app_sign_studio_waiver",{...reuse,p_member:signedIn}));
+    must(await db.from("app_records").update({status:"checked_in"}).eq("id",unsignedId));
     must(await db.from("app_records").update({status:"checked_in"}).eq("id",visit.id));
     must(await db.from("app_records").insert({...visit,id:noWaiverId,status:"checked_in",data:{}}));
     console.log("✓ Check-in requires a waiver for the final visit and attendee when the class requires one");

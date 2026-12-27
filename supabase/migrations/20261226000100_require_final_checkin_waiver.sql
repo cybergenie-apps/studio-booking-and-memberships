@@ -8,7 +8,7 @@ begin
       or old.data->>'waiver_revision' is distinct from new.data->>'waiver_revision')
     and not exists (
       select 1 from public.app_studio_waiver_for_visit(new.customer_id,new.data->>'waiver_revision',new.id,
-        new.data->>'waiver_member'=new.customer_id::text)
+        new.parent_id,new.data->'waiver_member'=jsonb_build_array(new.customer_id,new.parent_id,new.data->>'waiver_revision'))
     ) then
     raise exception 'WAIVER: A signed waiver is required before check-in.';
   end if;
@@ -17,5 +17,5 @@ end;
 $$;
 revoke all on function public.app_require_studio_checkin_waiver() from public,anon,authenticated;
 create trigger app_check_studio_waiver
-before insert or update of status,customer_id,parent_id,data on public.app_records
+after insert or update of status,customer_id,parent_id,data on public.app_records
 for each row execute function public.app_require_studio_checkin_waiver();
