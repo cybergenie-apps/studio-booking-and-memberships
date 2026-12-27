@@ -234,6 +234,9 @@ test("local setup surfaces warnings and startup errors without showing keys",{sk
     assert.match(result.stderr,/local Auth setting is deprecated/);
     assert.match(result.stderr,/API port is occupied/);
     assert.doesNotMatch(result.stderr,/synthetic-sensitive-value/);
+    writeFileSync(join(cwd,".env.local"),'INTEGRATIONS_MODE="demo"\nNEXT_PUBLIC_SUPABASE_URL="http://127.0.0.1:54321"\n');
+    const retry = spawnSync(process.execPath,[setup],{cwd,encoding:"utf8"});
+    assert.match(retry.stderr,/API port is occupied/,"A quoted demo configuration can retry setup.");
   } finally {
     rmSync(cwd,{recursive:true,force:true});
   }

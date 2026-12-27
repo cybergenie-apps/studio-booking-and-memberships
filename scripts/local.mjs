@@ -2,15 +2,17 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
+import { parseEnv } from "node:util";
 
 const ci = process.argv.includes("--ci");
 const envPath = ".env.local";
-if (existsSync(envPath)) {
-  const text = readFileSync(envPath,"utf8");
-  if (!/(^|\n)INTEGRATIONS_MODE=demo(?:\r?\n|$)/.test(text) ||
-    !/(^|\n)NEXT_PUBLIC_SUPABASE_URL=http:\/\/(127\.0\.0\.1|localhost):/.test(text)) {
-    throw new Error("Move your existing hosted .env.local before setting up the local demo.");
-  }
+const existing = existsSync(envPath) ? parseEnv(readFileSync(envPath,"utf8")) : null;
+function isLocalHttp(origin) {
+  const url = URL.parse(origin ?? "");
+  return url?.protocol === "http:" && ["127.0.0.1","localhost"].includes(url.hostname);
+}
+if (existing && (existing.INTEGRATIONS_MODE !== "demo" || !isLocalHttp(existing.NEXT_PUBLIC_SUPABASE_URL))) {
+  throw new Error("Move your existing hosted .env.local before setting up the local demo.");
 }
 
 const executable = resolve("node_modules",".bin",process.platform === "win32" ? "supabase.cmd" : "supabase");
@@ -37,12 +39,10 @@ const api = values.API_URL ?? values.SUPABASE_URL;
 const anon = values.PUBLISHABLE_KEY ?? values.ANON_KEY;
 const service = values.SECRET_KEY ?? values.SERVICE_ROLE_KEY;
 if (!api || !anon || !service) throw new Error("Could not find the local URL, publishable key, or service key in Supabase status.");
-if (!["localhost","127.0.0.1"].includes(new URL(api).hostname)) throw new Error("The local demo requires a loopback Supabase URL.");
+if (!isLocalHttp(api)) throw new Error("The local demo requires a loopback Supabase URL.");
 
 const token = () => randomBytes(32).toString("hex");
-const current = existsSync(envPath) ? Object.fromEntries(readFileSync(envPath,"utf8").split(/\r?\n/).map((line) => {
-  const breakAt = line.indexOf("="); return [line.slice(0,breakAt),line.slice(breakAt+1)];
-})) : {};
+const current = existing ?? {};
 const environment = {
   APP_URL:current.APP_URL || "http://127.0.0.1:3000",
   APP_TIMEZONE:"America/Los_Angeles",
