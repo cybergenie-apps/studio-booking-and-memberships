@@ -15,14 +15,19 @@ where e.parent_id=s.id and s.kind='session' and e.kind='enrollment'
   and split_part(e.data->>'waiver_revision',':',1) is distinct from w.id::text
   and nullif(w.data->>'body','') is not null;
 
--- Use the saved event order as well as timestamps to establish the original visit.
+-- Use event order to establish the original visit. A payment receipt can also advance updated_at.
 update public.app_studio_waivers w set session_id=e.parent_id
 from public.app_records e
-where e.id=w.enrollment_id and e.customer_id=w.customer_id and e.updated_at<=w.signed_at
+where e.id=w.enrollment_id and e.customer_id=w.customer_id
   and e.data->>'waiver_revision'=w.revision
   and exists (
     select 1 from public.app_events signed
     where signed.record_id=e.id and signed.type='waiver_signed' and signed.created_at=w.signed_at
+      and (e.updated_at<=w.signed_at or exists (
+        select 1 from public.app_events paid
+        where paid.record_id=e.id and paid.type='payment_received'
+          and paid.id>signed.id and paid.created_at=e.updated_at
+      ))
       and signed.detail->>'revision'=w.revision and not exists (
         select 1 from public.app_events changed
         where changed.record_id=e.id and changed.type in ('updated','status_changed') and changed.id>signed.id
