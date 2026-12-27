@@ -19,6 +19,7 @@ if (process.env.INTEGRATIONS_MODE !== "demo" || process.env.VERCEL_ENV === "prod
   throw new Error("Browser tests require demo mode and loopback app and Supabase URLs. Run the local demo setup first.");
 }
 const hostname = app.hostname === "[::1]" ? "::1" : app.hostname;
+const port = Number(app.port || 80);
 
 export default defineConfig({
   testDir:"tests/browser",
@@ -34,8 +35,8 @@ export default defineConfig({
     launchOptions:process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH}:undefined,
   },
   webServer:{
-    command:`npm run build && npm run start -- --hostname ${hostname} --port ${app.port || "80"}`,
-    url:app.origin+"/api/health",timeout:300000,reuseExistingServer:false,
+    command:`npm run build && npm run start -- --hostname ${hostname} --port ${port}`,
+    port,timeout:300000,reuseExistingServer:false,
     stdout:"pipe",stderr:"pipe",
   },
 });
