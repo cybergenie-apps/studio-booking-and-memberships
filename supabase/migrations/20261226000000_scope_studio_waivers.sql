@@ -4,20 +4,30 @@ alter table public.app_studio_waivers
   drop constraint app_studio_waivers_pkey,
   add unique nulls not distinct (customer_id,revision,enrollment_id,session_id,member_verified);
 
--- Legacy signatures recorded the enrollment but omitted its class.
-update public.app_studio_waivers w set session_id=e.parent_id
-from public.app_records e
-where e.id=w.enrollment_id and e.customer_id=w.customer_id and e.updated_at<=w.signed_at;
-
--- Active legacy visits can lack a snapshot after being moved from a class without a waiver.
+-- A legacy move could carry forward mismatched terms or no terms at all.
 update public.app_records e set
   data=e.data||jsonb_build_object('waiver_revision',w.id::text||':'||w.version,'waiver_text',w.data->>'body'),
   version=e.version+1,updated_at=now()
 from public.app_records s
 join public.app_records w on w.id::text=s.data->>'waiver' and w.kind='waiver' and w.status='active'
 where e.parent_id=s.id and s.kind='session' and e.kind='enrollment'
-  and e.status in ('reserved','payment_due','waitlisted') and e.data->>'waiver_revision' is null
+  and e.status in ('reserved','payment_due','waitlisted')
+  and split_part(e.data->>'waiver_revision',':',1) is distinct from w.id::text
   and nullif(w.data->>'body','') is not null;
+
+-- Use the saved event order as well as timestamps to establish the original visit.
+update public.app_studio_waivers w set session_id=e.parent_id
+from public.app_records e
+where e.id=w.enrollment_id and e.customer_id=w.customer_id and e.updated_at<=w.signed_at
+  and e.data->>'waiver_revision'=w.revision
+  and exists (
+    select 1 from public.app_events signed
+    where signed.record_id=e.id and signed.type='waiver_signed' and signed.created_at=w.signed_at
+      and signed.detail->>'revision'=w.revision and not exists (
+        select 1 from public.app_events changed
+        where changed.record_id=e.id and changed.type in ('updated','status_changed') and changed.id>signed.id
+      )
+  );
 
 create function public.app_studio_waiver_for_visit(p_customer uuid,p_revision text,p_enrollment uuid,p_session uuid,p_reuse boolean)
 returns setof public.app_studio_waivers
