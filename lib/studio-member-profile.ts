@@ -13,14 +13,15 @@ export async function studioMemberProfile(profile:Profile,id:string) {
   assertReader(profile,member);
   if(member.kind!=="customer") throw new AppError("Choose a member.");
   let scope=db.from("app_records").select("*").eq("customer_id",id).in("kind",["enrollment","pass","sale"]);
-  if(profile.role==="staff" && profile.location_id) scope=scope.eq("location_id",profile.location_id);
+  const location=profile.role==="staff" ? profile.location_id : null;
+  if(location) scope=scope.eq("location_id",location);
   const rows=(must(await scope.order("starts_at",{ascending:false,nullsFirst:false}).limit(500)) as AppRecord[])
     .filter(row=>canView(profile,row));
   const enrollmentIds=rows.filter(row=>row.kind==="enrollment").map(row=>row.id);
   const passes=rows.filter(row=>row.kind==="pass");
   const [signed,history,uses,payments]=await Promise.all([
     studioEnrollmentWaivers(db,enrollmentIds),
-    db.rpc("app_studio_waiver_history",{p_customer:id,p_ids:profile.role==="staff" && profile.location_id ? enrollmentIds : null})
+    db.rpc("app_studio_waiver_history",{p_customer:id,p_ids:location?enrollmentIds:null,p_location:location})
       .select("enrollment_id,session_id,revision,signed_name,signed_at,member_verified").then(must),
     passes.length?db.from("app_credit_uses").select("pass_id,cycle").in("pass_id",passes.map(row=>row.id)).then(must):[],
     ["owner","manager"].includes(profile.role) && rows.length

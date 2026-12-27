@@ -59,7 +59,16 @@ const environment = {
   GOOGLE_SIGN_IN_ENABLED:"false",
   INTEGRATIONS_MODE:"demo",
 };
-writeFileSync(envPath,Object.entries(environment).map(([key,value])=>key+"="+value).join("\n")+"\n",{mode:0o600});
+function dotenvAssignment(key,value) {
+  for (const quote of ["","'",'"',"`"]) {
+    if (quote && value.includes(quote)) continue;
+    const assignment = key+"="+quote+value+quote;
+    const parsed = parseEnv(assignment);
+    if (Object.keys(parsed).length===1 && parsed[key]===value) return assignment;
+  }
+  throw new Error("Could not preserve the local setting "+key+" in .env.local.");
+}
+writeFileSync(envPath,Object.entries(environment).map(([key,value])=>dotenvAssignment(key,value)).join("\n")+"\n",{mode:0o600});
 const seed = spawnSync("npm",["run","demo:seed"],{stdio:"inherit",env:{...process.env,...environment},shell:process.platform==="win32"});
 if (seed.status !== 0) process.exit(seed.status ?? 1);
 console.log("Local demo ready. Use npm run dev and open " + environment.APP_URL + ".");

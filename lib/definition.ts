@@ -20,7 +20,7 @@ export const definition: AppDefinition = {
       fields:[location,ref("source","Source class","session",true),select("cadence","Repeat",["Weekly"],"Weekly"),
         date("effective_on","Start on or after"),count("horizon_days","Publish days ahead",56,7,112),
         note("blackouts","Blackout dates","Enter one date per line as YYYY-MM-DD.")] },
-    {key:"waiver",label:"Waiver",plural:"Waivers",description:"Publish versioned first-visit waiver text.",
+    {key:"waiver",label:"Waiver",plural:"Waivers",description:"Publish versioned waiver terms for studio visits.",
       icon:"document",section:"configure",states:["active","archived"],
       fields:[location,{...note("body","Waiver terms"),required:true}]},
     {key:"session",label:"Session",plural:"Classes and appointments",description:"Schedule classes or appointments and manage instructor and room availability.",

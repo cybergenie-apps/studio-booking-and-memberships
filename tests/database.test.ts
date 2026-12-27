@@ -5,12 +5,13 @@ import { loadEnvFile } from "node:process";
 import { createClient } from "@supabase/supabase-js";
 import { admin, first, integrationsMode, must, publicConfig } from "../lib/database";
 import { definition } from "../lib/definition";
-import type { AppRecord, Charge } from "../lib/model";
+import type { AppRecord, Charge, Profile } from "../lib/model";
+import { studioMemberProfile } from "../lib/studio-member-profile";
 
 loadEnvFile(".env.local");
 assert.equal(integrationsMode(),"demo","Tests require a loopback database with synthetic data.");
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
-  ids:Record<string,string>;ownerEmail:string;guestEmail:string;scopedEmail:string;password:string;
+  ids:Record<string,string>;owner:string;staff:string;ownerEmail:string;guestEmail:string;scopedEmail:string;password:string;
   unusedAt:string;unusedEnd:string;
 };
 const db = admin();
@@ -208,5 +209,40 @@ try {
   } finally {
     must(await db.from("app_studio_waivers").delete().eq("enrollment_id",visit.id));
     must(await db.from("app_records").delete().in("id",[visit.id,unsignedId,noWaiverId]));
+  }
+}
+
+{
+  const visitId = randomUUID();
+  const remoteClassId = randomUUID();
+  const memberId = randomUUID();
+  const getProfile = async (id:string) => first(must(await db.from("app_profiles").select("*").eq("id",id).single()) as Profile|null);
+  const sign = (revision:string,version:number) => db.rpc("app_sign_studio_waiver",{
+    p_enrollment:visitId,p_revision:revision,p_name:"Synthetic Member",p_digest:"b".repeat(64),p_version:version,p_member:null,
+  });
+  const visitHistory = async (profile:Profile) =>
+    (await studioMemberProfile(profile,memberId)).waiverHistory
+      .filter(row=>row.id.startsWith(visitId+":")).map(row=>row.revision).sort();
+  try {
+    must(await db.from("app_records").insert({id:memberId,kind:"customer",title:"Synthetic history member",
+      status:"active",location_id:fixture.ids.site}));
+    must(await db.from("app_records").insert({id:remoteClassId,kind:"session",title:"Synthetic remote class",status:"published",
+      location_id:fixture.ids.remote}));
+    must(await db.from("app_records").insert({id:visitId,kind:"enrollment",title:"Synthetic moved visit",status:"reserved",
+      parent_id:remoteClassId,location_id:fixture.ids.remote,customer_id:memberId,
+      data:{waiver_revision:"remote-terms",waiver_text:"Synthetic remote terms."}}));
+    must(await sign("remote-terms",1));
+    must(await db.from("app_records").update({parent_id:fixture.ids.primary,location_id:fixture.ids.site,version:2,
+      data:{waiver_revision:"local-terms",waiver_text:"Synthetic local terms."}}).eq("id",visitId));
+    must(await sign("local-terms",2));
+    assert.deepEqual(await visitHistory(await getProfile(fixture.staff)),["local-terms"],
+      "Location-scoped staff should see only signatures from classes at their location.");
+    assert.deepEqual(await visitHistory(await getProfile(fixture.owner)),["local-terms","remote-terms"],
+      "The owner keeps the original visit history.");
+    console.log("✓ Waiver history keeps the source class location after a visit moves");
+  } finally {
+    must(await db.from("app_studio_waivers").delete().eq("enrollment_id",visitId));
+    must(await db.from("app_records").delete().eq("id",visitId));
+    must(await db.from("app_records").delete().in("id",[remoteClassId,memberId]));
   }
 }

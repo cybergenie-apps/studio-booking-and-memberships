@@ -1,8 +1,9 @@
+import { parseEnv } from "node:util";
 import { prepareTwilioSms, submitTwilioSms, twilioInboundMessageTime } from "../lib/twilio";
 import { weeklySlots } from "../lib/weekly-sessions";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -241,6 +242,31 @@ test("local setup surfaces warnings and startup errors without showing keys",{sk
     writeFileSync(join(cwd,".env.local"),'INTEGRATIONS_MODE="demo"\nNEXT_PUBLIC_SUPABASE_URL="http://127.0.0.1:54321"\n');
     const retry = spawnSync(process.execPath,[setup],{cwd,encoding:"utf8"});
     assert.match(retry.stderr,/API port is occupied/,"A quoted demo configuration can retry setup.");
+  } finally {
+    rmSync(cwd,{recursive:true,force:true});
+  }
+});
+
+test("local setup preserves quoted demo settings across successful reruns",{skip:process.platform==="win32"},() => {
+  const cwd = mkdtempSync(join(tmpdir(),"studio-cli-rerun-"));
+  try {
+    const bin = join(cwd,"node_modules",".bin");
+    mkdirSync(bin,{recursive:true});
+    const status = 'API_URL="http://127.0.0.1:54321"\nPUBLISHABLE_KEY="synthetic-publishable"\nSECRET_KEY="synthetic-service"';
+    writeFileSync(join(bin,"supabase"),"#!/usr/bin/env node\nif (process.argv[2] === 'status') console.log("+JSON.stringify(status)+");\n",{mode:0o700});
+    writeFileSync(join(bin,"npm"),"#!/usr/bin/env node\nprocess.exit(0);\n",{mode:0o700});
+    const demoEnv = {INTEGRATIONS_MODE:"demo",NEXT_PUBLIC_SUPABASE_URL:"http://127.0.0.1:54321",
+      APP_LINK_SECRET:"synthetic#booking-link-for-a-local-test",CRON_SECRET:"synthetic#cron",
+      STRIPE_WEBHOOK_SECRET:"synthetic#webhook"};
+    const envPath = join(cwd,".env.local");
+    writeFileSync(envPath,Object.entries(demoEnv).map(([key,value])=>key+"="+JSON.stringify(value)).join("\n"));
+    const setup = fileURLToPath(new URL("../scripts/local.mjs",import.meta.url));
+    for (let run=0;run<2;run++) {
+      const result = spawnSync(process.execPath,[setup],{cwd,encoding:"utf8",env:{...process.env,PATH:bin+":"+process.env.PATH}});
+      assert.equal(result.status,0,result.stderr);
+      const saved = parseEnv(readFileSync(envPath,"utf8"));
+      for (const [key,value] of Object.entries(demoEnv)) assert.equal(saved[key],value,key);
+    }
   } finally {
     rmSync(cwd,{recursive:true,force:true});
   }

@@ -4,35 +4,59 @@ alter table public.app_studio_waivers
   drop constraint app_studio_waivers_pkey,
   add unique nulls not distinct (customer_id,revision,enrollment_id,session_id,member_verified);
 
--- A legacy move could carry forward mismatched terms or no terms at all.
+-- Repair stale terms on still-attendable legacy moves while preserving provable signed snapshots.
+with ambiguous_saves as not materialized (
+  select record_id,id,created_at from public.app_events
+  where type in ('updated','status_changed') and not (type='status_changed' and (
+    detail @> '{"origin":"waitlist_auto","from":"waitlisted"}' or
+    detail @> '{"origin":"schedule","to":"expired"}' or
+    detail @> '{"origin":"guest","to":"cancelled"}'
+  ))
+), changed_terms as (
+  select e.id, w.id::text||':'||w.version as revision, w.data->>'body' as body,
+    w.id::text||':'||(w.version-1) as previous_revision, w.id as waiver_id,
+    s.version as class_version, s.created_at as class_created_at,
+    w.created_at as waiver_created_at, w.updated_at as waiver_updated_at
+  from public.app_records e
+  join public.app_records s on e.parent_id=s.id and s.kind='session'
+  join public.app_records w on w.id::text=s.data->>'waiver' and w.kind='waiver' and w.status='active'
+  where e.kind='enrollment' and e.status in ('reserved','payment_due','waitlisted','expired')
+    and e.data->>'waiver_revision' is distinct from w.id::text||':'||w.version
+    and (split_part(e.data->>'waiver_revision',':',1) is distinct from w.id::text
+      or exists (select 1 from ambiguous_saves changed where changed.record_id=e.id))
+    and nullif(w.data->>'body','') is not null
+), bound_signatures as (
+  update public.app_studio_waivers w set session_id=e.parent_id
+  from public.app_records e
+  where e.id=w.enrollment_id and e.customer_id=w.customer_id
+    and e.data->>'waiver_revision'=w.revision
+    and exists (
+      select 1 from public.app_events signed
+      where signed.record_id=e.id and signed.type='waiver_signed' and signed.created_at=w.signed_at
+        and signed.detail->>'revision'=w.revision and not exists (
+          select 1 from ambiguous_saves changed
+          where changed.record_id=e.id
+            and (changed.id>signed.id or exists (
+              select 1 from changed_terms t where t.id=e.id and not (
+                -- An unedited class and one proven later waiver edit establish the signed revision.
+                t.previous_revision=w.revision and t.class_version=1 and t.class_created_at<=signed.created_at
+                and t.waiver_created_at<=signed.created_at and signed.created_at<t.waiver_updated_at
+                and exists (
+                  select 1 from ambiguous_saves edited
+                  where edited.record_id=t.waiver_id and edited.id>signed.id
+                    and edited.created_at=t.waiver_updated_at
+                )
+              )
+            ))
+        )
+    )
+  returning w.enrollment_id
+)
 update public.app_records e set
-  data=e.data||jsonb_build_object('waiver_revision',w.id::text||':'||w.version,'waiver_text',w.data->>'body'),
+  data=e.data||jsonb_build_object('waiver_revision',t.revision,'waiver_text',t.body),
   version=e.version+1,updated_at=now()
-from public.app_records s
-join public.app_records w on w.id::text=s.data->>'waiver' and w.kind='waiver' and w.status='active'
-where e.parent_id=s.id and s.kind='session' and e.kind='enrollment'
-  and e.status in ('reserved','payment_due','waitlisted','expired')
-  and split_part(e.data->>'waiver_revision',':',1) is distinct from w.id::text
-  and nullif(w.data->>'body','') is not null;
-
--- A legacy save that could change the class or attendee always records an enrollment event.
-update public.app_studio_waivers w set session_id=e.parent_id
-from public.app_records e
-where e.id=w.enrollment_id and e.customer_id=w.customer_id
-  and e.data->>'waiver_revision'=w.revision
-  and exists (
-    select 1 from public.app_events signed
-    where signed.record_id=e.id and signed.type='waiver_signed' and signed.created_at=w.signed_at
-      and signed.detail->>'revision'=w.revision and not exists (
-        select 1 from public.app_events changed
-        where changed.record_id=e.id and changed.type in ('updated','status_changed') and changed.id>signed.id
-          and not (changed.type='status_changed' and (
-            changed.detail @> '{"origin":"waitlist_auto","from":"waitlisted"}' or
-            changed.detail @> '{"origin":"schedule","to":"expired"}' or
-            changed.detail @> '{"origin":"guest","to":"cancelled"}'
-          ))
-      )
-  );
+from changed_terms t
+where e.id=t.id and not exists (select 1 from bound_signatures b where b.enrollment_id=e.id);
 
 create function public.app_studio_waiver_for_visit(p_customer uuid,p_revision text,p_enrollment uuid,p_session uuid,p_reuse boolean)
 returns setof public.app_studio_waivers
@@ -93,16 +117,19 @@ $$;
 revoke all on function public.app_sign_studio_waiver(uuid,text,text,text,integer,uuid) from public,anon,authenticated;
 grant execute on function public.app_sign_studio_waiver(uuid,text,text,text,integer,uuid) to service_role;
 
-create function public.app_studio_waiver_history(p_customer uuid,p_ids uuid[])
+create function public.app_studio_waiver_history(p_customer uuid,p_ids uuid[],p_location uuid)
 returns setof public.app_studio_waivers
 language sql stable set search_path=public,pg_catalog as $$
   select w.* from public.app_studio_waivers w
   where w.customer_id=p_customer and (p_ids is null or w.enrollment_id=any(p_ids))
+    and (p_location is null or exists (
+      select 1 from public.app_records s where s.id=w.session_id and s.kind='session' and s.location_id=p_location
+    ))
   order by w.signed_at desc,w.enrollment_id,w.session_id,w.member_verified
   limit 500
 $$;
-revoke all on function public.app_studio_waiver_history(uuid,uuid[]) from public,anon,authenticated;
-grant execute on function public.app_studio_waiver_history(uuid,uuid[]) to service_role;
+revoke all on function public.app_studio_waiver_history(uuid,uuid[],uuid) from public,anon,authenticated;
+grant execute on function public.app_studio_waiver_history(uuid,uuid[],uuid) to service_role;
 
 create or replace function public.app_studio_waivers_for_enrollments(p_ids uuid[])
 returns table(enrollment_id uuid,signed_enrollment_id uuid,revision text,signed_name text,signed_at timestamptz)

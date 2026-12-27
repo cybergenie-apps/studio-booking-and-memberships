@@ -707,4 +707,10 @@ test("only public booking pages are eligible for indexing",async ({request})=>{
   const widget=await request.get("/embed?location="+fixture.ids.site,crawler);
   expect(widget.status()).toBe(200);
   expect(widget.headers()["x-robots-tag"]).toContain("noindex");
+  const invalidWidget=await request.get("/embed",crawler);
+  const missingWidget=await request.get("/embed?location="+randomUUID(),crawler);
+  expect(invalidWidget.status()).toBe(400);
+  expect(missingWidget.status()).toBe(404);
+  expect(invalidWidget.headers()["x-robots-tag"]).toContain("noindex");
+  expect(missingWidget.headers()["x-robots-tag"]).toContain("noindex");
 });
