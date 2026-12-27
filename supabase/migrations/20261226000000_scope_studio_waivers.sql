@@ -11,7 +11,7 @@ update public.app_records e set
 from public.app_records s
 join public.app_records w on w.id::text=s.data->>'waiver' and w.kind='waiver' and w.status='active'
 where e.parent_id=s.id and s.kind='session' and e.kind='enrollment'
-  and e.status in ('reserved','payment_due','waitlisted')
+  and e.status in ('reserved','payment_due','waitlisted','expired')
   and split_part(e.data->>'waiver_revision',':',1) is distinct from w.id::text
   and nullif(w.data->>'body','') is not null;
 

@@ -107,7 +107,7 @@ Invite a member account linked to the studio contact. After sign-in, the member 
 
 In **Waivers**, publish the terms and select the waiver on a class. The booking page preserves the terms version. Guests can sign a waiver for the booked visit. If the visit moves to a different class, confirm the waiver for the new class. To reuse the same terms, sign while using your linked member account, then choose **Use my member waiver** on later visits while signed in. The roster and member history show whether each visit has a waiver. A new revision requires a fresh signature. Older signatures remain on file with the original enrollment. Collect a fresh signature before check-in if the original class cannot be established, and sign through the linked account to enable reuse. Staff can review the signed date, signer and coverage in **Waiver history**.
 
-When upgrading, an upcoming booking with missing terms or terms from a different waiver picks up the active waiver selected for its current class.
+When upgrading, a booking that can still be attended or reopened picks up the current class’s active waiver if its saved terms are missing or come from a different waiver.
 
 Set **Early cancellation hours** and optionally **Keep the credit on a late cancel** on a class. The policy is recorded with the enrollment. On-time cancellations release the seat and any reserved credit. A configured late cancellation releases the seat and retains the credit used for the booking.
 
