@@ -200,10 +200,14 @@ test("Twilio consent uses the verified inbound Message resource time", async (t)
 test("browser configuration rejects non-demo and non-loopback targets before launching", () => {
   const demo = {...process.env,APP_URL:"http://127.0.0.1:3180",NEXT_PUBLIC_SUPABASE_URL:"http://127.0.0.1:54321",
     INTEGRATIONS_MODE:"demo",VERCEL_ENV:""};
-  const load = (overrides:Record<string,string|undefined>) => spawnSync(process.execPath,["--import","tsx","playwright.config.ts"],{
+  const inspect = 'import config from "./playwright.config.ts"; console.log(config.use.baseURL,config.webServer.env.APP_URL);';
+  const load = (overrides:Record<string,string|undefined>) => spawnSync(process.execPath,["--import","tsx","--input-type=module","--eval",inspect],{
     env:{...demo,...overrides},encoding:"utf8",
   });
   assert.equal(load({}).status,0,"A locally configured demo is accepted.");
+  const alias = load({APP_URL:"http://localhost:3180"});
+  assert.equal(alias.status,0);
+  assert.equal(alias.stdout.trim(),"http://127.0.0.1:3180 http://127.0.0.1:3180","Requests and the child use the same loopback address.");
   for (const overrides of [
     {APP_URL:"https://studio.example.invalid"},
     {NEXT_PUBLIC_SUPABASE_URL:"https://studio-db.example.invalid"},
