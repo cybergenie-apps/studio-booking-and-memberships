@@ -36,7 +36,7 @@ export default defineConfig({
   },
   webServer:{
     command:`npm run build && npm run start -- --hostname ${hostname} --port ${port}`,
-    port,timeout:300000,reuseExistingServer:false,
+    wait:{stdout:/\bReady in \d/},timeout:300000,reuseExistingServer:false,
     stdout:"pipe",stderr:"pipe",
   },
 });
