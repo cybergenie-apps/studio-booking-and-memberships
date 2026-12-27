@@ -51,7 +51,7 @@ export async function GET(request:Request) {
     'a{font-weight:650;color:'+accent+'}a:focus-visible{outline:2px solid '+accent+';outline-offset:3px}</style>'+
     '<main><h1>'+html(location.title)+'</h1><ul>'+content+'</ul><a href="'+html(site+"/request") +
     '" target="_top">Open full booking page</a></main></html>',
-    {headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store",
+    {headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Robots-Tag":"noindex",
       "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors "+(origins.join(" ")||"'none'"),
       "X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin"}});
 }

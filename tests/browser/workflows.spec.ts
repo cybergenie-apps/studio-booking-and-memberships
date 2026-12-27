@@ -661,3 +661,25 @@ test("staff filter historical reports and cohorts by session type",async ({page}
   await expect(page.getByText("Other class attendance",{exact:true})).toHaveCount(0);
   await page.screenshot({path:"artifacts/workshop-history.png",animations:"disabled",fullPage:true});
 });
+
+test("only public booking pages are eligible for indexing",async ({request})=>{
+  const crawler = {headers:{"user-agent":"Googlebot"}};
+  const html = async (path:string) => {
+    const response=await request.get(path,crawler);
+    expect(response.status()).toBe(200);
+    return response.text();
+  };
+  const noindex=/<meta name="robots" content="[^"]*\bnoindex\b/i;
+  const home=await html("/");
+  const booking=await html("/request");
+  expect(home).not.toMatch(noindex);
+  expect(booking).not.toMatch(noindex);
+  expect(booking).toContain("<title>Book a Class or Membership | Studio Booking</title>");
+  expect(home).not.toContain("<title>Book a Class or Membership | Studio Booking</title>");
+  for (const path of ["/sign-in","/request?pass=placeholder","/workspace","/workspace/print","/portal/placeholder"]) {
+    expect(await html(path)).toMatch(noindex);
+  }
+  const widget=await request.get("/embed?location="+fixture.ids.site,crawler);
+  expect(widget.status()).toBe(200);
+  expect(widget.headers()["x-robots-tag"]).toContain("noindex");
+});
