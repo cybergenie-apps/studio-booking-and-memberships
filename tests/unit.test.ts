@@ -2,6 +2,10 @@ import { prepareTwilioSms, submitTwilioSms, twilioInboundMessageTime } from "../
 import { weeklySlots } from "../lib/weekly-sessions";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { definition } from "../lib/definition";
 import type { AppDefinition, Entity } from "../lib/model";
@@ -209,5 +213,28 @@ test("browser configuration rejects non-demo and non-loopback targets before lau
     const result = load(overrides);
     assert.equal(result.status,1,"An unsafe browser config must fail while loading.");
     assert.match(result.stderr,/Browser tests require demo mode and loopback/);
+  }
+});
+
+test("local setup surfaces warnings and startup errors without showing keys",{skip:process.platform==="win32"},() => {
+  const cwd = mkdtempSync(join(tmpdir(),"studio-cli-test-"));
+  try {
+    const bin = join(cwd,"node_modules",".bin");
+    mkdirSync(bin,{recursive:true});
+    writeFileSync(join(bin,"supabase"),[
+      "#!/usr/bin/env node",
+      'console.error("WARN: The local Auth setting is deprecated.");',
+      'console.log("Failed to start Docker because the API port is occupied.");',
+      'console.log(\'SUPABASE_SERVICE_ROLE_KEY="synthetic-sensitive-value"\');',
+      "process.exit(1);",
+    ].join("\n"),{mode:0o700});
+    const setup = fileURLToPath(new URL("../scripts/local.mjs",import.meta.url));
+    const result = spawnSync(process.execPath,[setup],{cwd,encoding:"utf8"});
+    assert.equal(result.status,1);
+    assert.match(result.stderr,/local Auth setting is deprecated/);
+    assert.match(result.stderr,/API port is occupied/);
+    assert.doesNotMatch(result.stderr,/synthetic-sensitive-value/);
+  } finally {
+    rmSync(cwd,{recursive:true,force:true});
   }
 });

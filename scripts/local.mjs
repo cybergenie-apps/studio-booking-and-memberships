@@ -14,11 +14,16 @@ if (existsSync(envPath)) {
 }
 
 const executable = resolve("node_modules",".bin",process.platform === "win32" ? "supabase.cmd" : "supabase");
-const redact = (text) => text.replace(/eyJ[\w.-]{30,}|sb_(?:secret|publishable)_[\w.-]+|postgres(?:ql)?:\/\/\S+/g,"[redacted]");
+const redact = (text) => text
+  .replace(/(\b[A-Z][A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*=)(?:"[^"]*"|'[^']*'|[^\s,}]+)/g,"$1[redacted]")
+  .replace(/eyJ[\w.-]{30,}|sb_(?:secret|publishable)_[\w.-]+|postgres(?:ql)?:\/\/\S+/g,"[redacted]");
 function cli(args) {
   const result = spawnSync(executable,args,{encoding:"utf8",maxBuffer:4*1024*1024,
     env:{...process.env,SUPABASE_INTERNAL_IMAGE_REGISTRY:process.env.SUPABASE_INTERNAL_IMAGE_REGISTRY || "ghcr.io"}});
-  if (result.status !== 0) throw new Error(redact((result.stderr || result.stdout || result.error?.message || "Supabase CLI failed.").slice(-4300)));
+  if (result.status !== 0) {
+    const diagnostics = [result.stderr,result.stdout].filter(Boolean).map((output) => redact(output).trim().slice(-2150));
+    throw new Error(diagnostics.join("\n") || redact(result.error?.message || "Supabase CLI failed."));
+  }
   return result.stdout;
 }
 
