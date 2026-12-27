@@ -8,10 +8,12 @@
 ## Run it locally
 
 1. Install Node 24, npm, and a Docker-compatible container runtime. Start the container runtime. Clone this GitHub repository and enter its root.
-2. Run `npm ci`, then `node scripts/local.mjs`. It starts local Supabase, seeds synthetic records, and writes the ignored `.env.local` without displaying keys. If you run several project stacks on one machine, stop the previous stack with `npm exec supabase -- stop` before starting this one. Each standalone demo uses ports 3000 and 54320–54324.
-3. Run `npm run dev -- --hostname 127.0.0.1`. Visit `http://127.0.0.1:3000`, open the workspace, and sign in as `owner@example.test` with `LocalDemo-2026!`. These are local-only synthetic credentials. The sample vendor account is `vendor@example.test` with the same demo password.
-4. Run `npm run check`, `npm run test:db`, and `PLAYWRIGHT_CHROME=1 npm run test:e2e` with desktop Chrome installed. For Playwright Chromium instead, install it with `npx playwright install chromium` and use `npm run test:e2e`. The tests exercise real local Supabase and simulated providers.
+2. Run `npm ci`, then `node scripts/local.mjs`. It starts local Supabase, seeds synthetic records, and writes the ignored `.env.local` without displaying keys. Each standalone demo uses ports 3000 and 54320–54324. If Supabase reports a port conflict, run `npm exec supabase -- stop` from the checkout of the local project you intend to stop. For a workflow check that uses only the app services, run `node scripts/local.mjs --ci`.
+3. Run `npm run dev -- --hostname 127.0.0.1 --port 3000`. If port 3000 is occupied, free it or choose another loopback port. Set `APP_URL` in the generated `.env.local` to that origin and pass the same port to `npm run dev`. With the default port, visit `http://127.0.0.1:3000`, open the workspace, and sign in as `owner@example.test` with `LocalDemo-2026!`. These are local-only synthetic credentials. The sample vendor account is `vendor@example.test` with the same demo password.
+4. Run `npm run check` and `npm run test:db`. For the browser tests, stop your dev server and leave local Supabase running. Playwright builds the app with the demo settings and waits for its own server to start on the loopback port in `APP_URL`. Run `PLAYWRIGHT_CHROME=1 npm run test:e2e` with desktop Chrome installed. For Playwright Chromium, install it with `npx playwright install chromium` and use `npm run test:e2e`. The tests exercise real local Supabase and simulated providers.
 5. To reset a disposable local demo, run `npm run db:reset` and then `npm run demo:seed`. This resets the selected local application's database. Back up any demo edits you want first.
+
+For email sign-in on an alternate port, align `auth.site_url` and `auth.additional_redirect_urls` in `supabase/config.toml` with the local app origin and callback URL, then restart this project's local Supabase. Password sign-in and the browser tests use the selected app port directly.
 
 The demo uses a local mail viewer, local database, synthetic accounts, and simulated provider events. You'll see when a queued message is simulated and when a test checkout completes.
 

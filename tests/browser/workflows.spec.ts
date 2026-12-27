@@ -423,59 +423,112 @@ testWithGuest("an assigned instructor can check in a named attendee and cannot o
   await guest.screenshot({path:"artifacts/instructor-roster.png",animations:"disabled",fullPage:true});
 });
 
-testWithGuest("a signed waiver revision follows repeat visits across the roster and member history",async ({page,guest})=>{
-  await signIn(page);
+testWithGuest("guest waivers cover one visit and linked members can reuse the same revision",async ({page,guest,request})=>{
+  await guest.setViewportSize({width:390,height:844});
+  async function sessionUser(browserPage:Page,email:string) {
+    const response=await browserPage.request.post("/api/auth",{data:{command:"password",email,password:fixture.password}});
+    expect(response.status()).toBe(200);
+  }
+  await sessionUser(page,fixture.ownerEmail);
   const location=fixture.ids.site;
+  const member=fixture.ids.member;
   async function make(kind:string,title:string,status:string,data:Record<string,unknown>) {
     const response=await page.request.post("/api/record",{data:{kind,title,status,data}});
     expect(response.ok(),await response.text()).toBeTruthy();
     return await response.json() as AppRecord;
   }
   const waiver=await make("waiver","Studio visit policy","active",{location,body:"Wear studio socks and follow the instructor’s safety guidance."});
-  const member=await make("customer","Casey Finch","active",{location,email:uniqueEmail("casey")});
   const time=(value:string,days:number)=>new Date(Date.parse(value)+days*86400000).toISOString();
-  const session=async (title:string,day:number)=>make("session",title,"open",{location,waiver:waiver.id,capacity:6,
+  const session=async (title:string,day:number)=>make("session",title,"open",{location,waiver:waiver.id,capacity:6,public:true,
     starts_at:time(fixture.unusedAt,day),ends_at:time(fixture.unusedEnd,day)});
-  const book=async (title:string,classId:string)=>make("enrollment",title,"reserved",{session:classId,customer:member.id});
-  const first=await book("Casey’s first visit",(await session("First mobility class",1)).id);
+  const book=async (title:string,classId:string)=>make("enrollment",title,"reserved",{session:classId,customer:member});
+  const openVisit=async (visit:AppRecord,asMember=false)=>{
+    const owner=asMember?guest:page;
+    const share=await owner.request.post(asMember?"/api/member/item":"/api/share",{data:{id:visit.id}});
+    expect(share.status()).toBe(200);
+    const {url}=await share.json() as {url:string};
+    await guest.goto(url);
+    return url;
+  };
+  const sign=async ()=>{
+    await guest.getByRole("button",{name:"Sign waiver",exact:true}).click();
+    await guest.getByLabel("Full name",{exact:true}).fill("Demo Studio Member");
+    await guest.getByText("I agree to the terms shown above.",{exact:true}).click();
+    await guest.getByRole("button",{name:"Submit signed waiver",exact:true}).click();
+  };
+  const first=await book("First waiver visit",(await session("First mobility class",1)).id);
   const repeatClass=await session("Repeat mobility class",2);
-  const second=await book("Casey’s repeat visit",repeatClass.id);
-  const share=await page.request.post("/api/share",{data:{id:first.id}});
-  expect(share.ok(),await share.text()).toBeTruthy();
-  await guest.goto((await share.json()).url);
-  await guest.getByRole("button",{name:"Sign waiver",exact:true}).click();
-  await guest.getByLabel("Full name",{exact:true}).fill("Casey Finch");
-  await guest.getByText("I agree to the terms shown above.",{exact:true}).click();
-  await guest.getByRole("button",{name:"Submit signed waiver",exact:true}).click();
-  await expect(guest.getByText("Waiver signed by Casey Finch.",{exact:true})).toBeVisible();
+  const second=await book("Repeat waiver visit",repeatClass.id);
+  await openVisit(first);
+  await expect(guest.getByRole("link",{name:"Sign in with your member account",exact:true})).toHaveAttribute("href","/sign-in");
+  await sign();
+  await expect(guest.getByText("Waiver is on file for this visit.",{exact:true})).toBeVisible();
+  await guest.screenshot({path:"artifacts/guest-visit-waiver.png",animations:"disabled",fullPage:true});
+  const ordinaryLink=await openVisit(second);
+  await expect(guest.getByRole("button",{name:"Sign waiver",exact:true})).toBeVisible();
+
+  await sessionUser(guest,fixture.guestEmail);
+  await openVisit(first,true);
+  await sign();
+  await expect(guest.getByText("Your member waiver covers this visit.",{exact:true})).toBeVisible();
+  await sessionUser(guest,fixture.otherEmail);
+  await openVisit(second);
+  await expect(guest.getByRole("button",{name:"Sign waiver",exact:true})).toBeVisible();
+  await expect(guest.getByRole("button",{name:"Use my member waiver",exact:true})).toHaveCount(0);
+  await sessionUser(guest,fixture.guestEmail);
+  await openVisit(second);
+  const reuse=guest.getByRole("button",{name:"Use my member waiver",exact:true});
+  await reuse.focus();
+  await expect(reuse).toBeFocused();
+  await guest.screenshot({path:"artifacts/apply-member-waiver.png",animations:"disabled",fullPage:true});
+  await reuse.press("Enter");
+  await expect(guest.getByRole("status").filter({hasText:"Member waiver applied."})).toBeVisible();
+  const publicView=await request.get("/api/portal?token="+encodeURIComponent(ordinaryLink.split("/").at(-1)!));
+  expect(publicView.status()).toBe(200);
+  expect(await publicView.json()).toMatchObject({canWaive:false,canApplyWaiver:false,
+    data:{waiver_coverage:"visit",waiver_name:null}});
+  await openVisit(second,true);
+  await expect(guest.getByText("Your member waiver covers this visit.",{exact:true})).toBeVisible();
+  const publicClass=await session("Signed-in timetable class",4);
+  const booked=await guest.request.post("/api/intake",{data:{requestId:randomUUID(),mode:"class",offer:publicClass.id,
+    name:"Demo Studio Member",email:fixture.guestEmail,data:{}}});
+  expect(booked.status()).toBe(201);
+  await guest.goto((await booked.json()).portal);
+  await reuse.click();
+  await expect(guest.getByText("Your member waiver covers this visit.",{exact:true})).toBeVisible();
 
   const revised=await page.request.post("/api/record",{data:{id:waiver.id,kind:waiver.kind,title:waiver.title,version:waiver.version,
     data:{body:"Review the updated studio safety policy before attending."}}});
   expect(revised.ok(),await revised.text()).toBeTruthy();
-  const third=await book("Casey’s new revision visit",(await session("Revised policy class",3)).id);
-  const history=await page.request.get("/api/studio/member?id="+member.id);
+  const third=await book("New revision visit",(await session("Revised policy class",3)).id);
+  const history=await page.request.get("/api/studio/member?id="+member);
   expect(history.ok(),await history.text()).toBeTruthy();
   const profile=await history.json();
-  expect(profile.waiverHistory).toEqual([expect.objectContaining({signedBy:"Casey Finch"})]);
-  expect(profile.visits.find((row:{id:string})=>row.id===second.id)?.waiver).toBe(profile.waiverHistory[0].signedAt);
+  expect(profile.waiverHistory).toEqual(expect.arrayContaining([
+    expect.objectContaining({signedBy:"Demo Studio Member",memberVerified:false}),
+    expect.objectContaining({signedBy:"Demo Studio Member",memberVerified:true}),
+  ]));
+  expect(profile.visits.find((row:{id:string})=>row.id===second.id)?.waiver).toBe(
+    profile.visits.find((row:{id:string})=>row.id===first.id)?.waiver);
   expect(profile.visits.find((row:{id:string})=>row.id===third.id)?.waiver).toBe("outstanding");
   const attempt=await page.request.post("/api/record",{data:{id:third.id,kind:third.kind,version:third.version,title:third.title,
     status:"checked_in"}});
   expect(attempt.status()).toBe(409);
   await page.goto("/workspace?record="+repeatClass.id);
-  const roster=dialog(page).locator(".feed-item").filter({hasText:"Casey Finch"});
+  const roster=dialog(page).locator(".feed-item").filter({hasText:"Waiver signed"});
   await expect(roster.getByText("Waiver signed",{exact:true})).toBeVisible();
   const checkIn=roster.getByRole("button",{name:"Check in",exact:true});
   await checkIn.scrollIntoViewIfNeeded();
   await page.screenshot({path:"artifacts/repeat-waiver-roster.png",animations:"disabled",fullPage:true});
   await checkIn.click();
   await expect(roster.getByText("Checked in",{exact:true})).toBeVisible();
-  await page.goto("/workspace?record="+member.id);
+  await page.goto("/workspace?record="+member);
   await dialog(page).getByRole("button",{name:"Member history",exact:true}).click();
   await expect(dialog(page).getByText(/Waiver signed/).first()).toBeVisible();
   await dialog(page).getByRole("heading",{name:"Waiver history",exact:true}).scrollIntoViewIfNeeded();
   await page.screenshot({path:"artifacts/member-waiver-history.png",animations:"disabled",fullPage:true});
 });
+
 
 test("an instructor-only occurrence change queues one notice and stays on that roster",async ({page})=>{
   const {admin,must}=await import("../../lib/database");
@@ -632,4 +685,32 @@ test("staff filter historical reports and cohorts by session type",async ({page}
   await expect(page.getByText("Recorded workshop attendance",{exact:true})).toBeVisible();
   await expect(page.getByText("Other class attendance",{exact:true})).toHaveCount(0);
   await page.screenshot({path:"artifacts/workshop-history.png",animations:"disabled",fullPage:true});
+});
+
+test("only public booking pages are eligible for indexing",async ({request})=>{
+  const crawler = {headers:{"user-agent":"Googlebot"}};
+  const html = async (path:string) => {
+    const response=await request.get(path,crawler);
+    expect(response.status()).toBe(200);
+    return response.text();
+  };
+  const noindex=/<meta name="robots" content="[^"]*\bnoindex\b/i;
+  const home=await html("/");
+  const booking=await html("/request");
+  expect(home).not.toMatch(noindex);
+  expect(booking).not.toMatch(noindex);
+  expect(booking).toContain("<title>Book a Class or Membership | Studio Booking</title>");
+  expect(home).not.toContain("<title>Book a Class or Membership | Studio Booking</title>");
+  for (const path of ["/sign-in","/request?pass=placeholder","/workspace","/workspace/print","/portal/placeholder"]) {
+    expect(await html(path)).toMatch(noindex);
+  }
+  const widget=await request.get("/embed?location="+fixture.ids.site,crawler);
+  expect(widget.status()).toBe(200);
+  expect(widget.headers()["x-robots-tag"]).toContain("noindex");
+  const invalidWidget=await request.get("/embed",crawler);
+  const missingWidget=await request.get("/embed?location="+randomUUID(),crawler);
+  expect(invalidWidget.status()).toBe(400);
+  expect(missingWidget.status()).toBe(404);
+  expect(invalidWidget.headers()["x-robots-tag"]).toContain("noindex");
+  expect(missingWidget.headers()["x-robots-tag"]).toContain("noindex");
 });

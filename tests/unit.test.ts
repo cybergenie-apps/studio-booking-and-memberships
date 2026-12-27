@@ -1,6 +1,12 @@
+import { parseEnv } from "node:util";
 import { prepareTwilioSms, submitTwilioSms, twilioInboundMessageTime } from "../lib/twilio";
 import { weeklySlots } from "../lib/weekly-sessions";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { definition } from "../lib/definition";
 import type { AppDefinition, Entity } from "../lib/model";
@@ -190,4 +196,78 @@ test("Twilio consent uses the verified inbound Message resource time", async (t)
   assert.equal(await twilioInboundMessageTime(message.sid, message.from), null);
   response = new Response(null, { status: 503 });
   assert.equal(await twilioInboundMessageTime(message.sid, message.from), null);
+});
+
+test("browser configuration rejects non-demo and non-loopback targets before launching", () => {
+  const demo = {...process.env,APP_URL:"http://127.0.0.1:3180",NEXT_PUBLIC_SUPABASE_URL:"http://127.0.0.1:54321",
+    INTEGRATIONS_MODE:"demo",VERCEL_ENV:""};
+  const inspect = 'import config from "./playwright.config.ts"; console.log(config.use.baseURL,process.env.APP_URL);';
+  const load = (overrides:Record<string,string|undefined>) => spawnSync(process.execPath,["--import","tsx","--input-type=module","--eval",inspect],{
+    env:{...demo,...overrides},encoding:"utf8",
+  });
+  assert.equal(load({}).status,0,"A locally configured demo is accepted.");
+  const alias = load({APP_URL:"http://localhost:3180"});
+  assert.equal(alias.status,0);
+  assert.equal(alias.stdout.trim(),"http://127.0.0.1:3180 http://127.0.0.1:3180","Workers and the child use the same loopback address.");
+  for (const overrides of [
+    {APP_URL:"https://studio.example.invalid"},
+    {NEXT_PUBLIC_SUPABASE_URL:"https://studio-db.example.invalid"},
+    {INTEGRATIONS_MODE:"disabled"},
+    {VERCEL_ENV:"production"},
+  ]) {
+    const result = load(overrides);
+    assert.equal(result.status,1,"An unsafe browser config must fail while loading.");
+    assert.match(result.stderr,/Browser tests require demo mode and loopback/);
+  }
+});
+
+test("local setup surfaces warnings and startup errors without showing keys",{skip:process.platform==="win32"},() => {
+  const cwd = mkdtempSync(join(tmpdir(),"studio-cli-test-"));
+  try {
+    const bin = join(cwd,"node_modules",".bin");
+    mkdirSync(bin,{recursive:true});
+    writeFileSync(join(bin,"supabase"),[
+      "#!/usr/bin/env node",
+      'console.error("WARN: The local Auth setting is deprecated.");',
+      'console.log("Failed to start Docker because the API port is occupied.");',
+      'console.log(\'SUPABASE_SERVICE_ROLE_KEY="synthetic-sensitive-value"\');',
+      "process.exit(1);",
+    ].join("\n"),{mode:0o700});
+    const setup = fileURLToPath(new URL("../scripts/local.mjs",import.meta.url));
+    const result = spawnSync(process.execPath,[setup],{cwd,encoding:"utf8"});
+    assert.equal(result.status,1);
+    assert.match(result.stderr,/local Auth setting is deprecated/);
+    assert.match(result.stderr,/API port is occupied/);
+    assert.doesNotMatch(result.stderr,/synthetic-sensitive-value/);
+    writeFileSync(join(cwd,".env.local"),'INTEGRATIONS_MODE="demo"\nNEXT_PUBLIC_SUPABASE_URL="http://127.0.0.1:54321"\n');
+    const retry = spawnSync(process.execPath,[setup],{cwd,encoding:"utf8"});
+    assert.match(retry.stderr,/API port is occupied/,"A quoted demo configuration can retry setup.");
+  } finally {
+    rmSync(cwd,{recursive:true,force:true});
+  }
+});
+
+test("local setup preserves quoted demo settings across successful reruns",{skip:process.platform==="win32"},() => {
+  const cwd = mkdtempSync(join(tmpdir(),"studio-cli-rerun-"));
+  try {
+    const bin = join(cwd,"node_modules",".bin");
+    mkdirSync(bin,{recursive:true});
+    const status = 'API_URL="http://127.0.0.1:54321"\nPUBLISHABLE_KEY="synthetic-publishable"\nSECRET_KEY="synthetic-service"';
+    writeFileSync(join(bin,"supabase"),"#!/usr/bin/env node\nif (process.argv[2] === 'status') console.log("+JSON.stringify(status)+");\n",{mode:0o700});
+    writeFileSync(join(bin,"npm"),"#!/usr/bin/env node\nprocess.exit(0);\n",{mode:0o700});
+    const demoEnv = {INTEGRATIONS_MODE:"demo",NEXT_PUBLIC_SUPABASE_URL:"http://127.0.0.1:54321",
+      APP_LINK_SECRET:"synthetic#booking-link-for-a-local-test",CRON_SECRET:"synthetic#cron",
+      STRIPE_WEBHOOK_SECRET:"synthetic#webhook"};
+    const envPath = join(cwd,".env.local");
+    writeFileSync(envPath,Object.entries(demoEnv).map(([key,value])=>key+"="+JSON.stringify(value)).join("\n"));
+    const setup = fileURLToPath(new URL("../scripts/local.mjs",import.meta.url));
+    for (let run=0;run<2;run++) {
+      const result = spawnSync(process.execPath,[setup],{cwd,encoding:"utf8",env:{...process.env,PATH:bin+":"+process.env.PATH}});
+      assert.equal(result.status,0,result.stderr);
+      const saved = parseEnv(readFileSync(envPath,"utf8"));
+      for (const [key,value] of Object.entries(demoEnv)) assert.equal(saved[key],value,key);
+    }
+  } finally {
+    rmSync(cwd,{recursive:true,force:true});
+  }
 });

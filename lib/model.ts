@@ -194,6 +194,7 @@ export type PublicOffer = {
   detail: RecordData;
 };
 
+export type PortalCommand = "accept" | "cancel" | "waiver" | "use_waiver" | "message";
 export type PortalView = {
   id: string;
   title: string;
@@ -209,6 +210,7 @@ export type PortalView = {
   canCancel: boolean;
   canMessage: boolean;
   canWaive: boolean;
+  canApplyWaiver: boolean;
   signature?: string;
   payments: { purpose: PaymentPurpose; label: string; amount: number }[];
 };

@@ -18,14 +18,16 @@ function framingOrigins(value:unknown) {
   }))];
 }
 
+const indexingHeaders = {"X-Robots-Tag":"noindex"};
+
 export async function GET(request:Request) {
   const url=new URL(request.url);
   const id=uuid.safeParse(url.searchParams.get("location"));
-  if (!id.success) return new Response("Choose a location for this booking widget.",{status:400});
+  if (!id.success) return new Response("Choose a location for this booking widget.",{status:400,headers:indexingHeaders});
   const db=admin();
   const location=must(await db.from("app_records").select("title,data").eq("kind","location").eq("status","active")
     .eq("id",id.data).maybeSingle());
-  if (!location) return new Response("This booking widget is unavailable.",{status:404});
+  if (!location) return new Response("This booking widget is unavailable.",{status:404,headers:indexingHeaders});
   const [catalog,published]=await Promise.all([
     publicCatalog(),
     db.from("app_records").select("id").eq("location_id",id.data).eq("data->>public","true").limit(1000).then(must),
@@ -51,7 +53,7 @@ export async function GET(request:Request) {
     'a{font-weight:650;color:'+accent+'}a:focus-visible{outline:2px solid '+accent+';outline-offset:3px}</style>'+
     '<main><h1>'+html(location.title)+'</h1><ul>'+content+'</ul><a href="'+html(site+"/request") +
     '" target="_top">Open full booking page</a></main></html>',
-    {headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store",
+    {headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store",...indexingHeaders,
       "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors "+(origins.join(" ")||"'none'"),
       "X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin"}});
 }

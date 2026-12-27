@@ -105,7 +105,9 @@ Open **Schedule rules** and choose an existing class. Set the publication horizo
 
 Invite a member account linked to the studio contact. After sign-in, the member sees upcoming visits, visit history, memberships and remaining pack credits. Selecting a record opens its private customer controls.
 
-In **Waivers**, publish the terms and select the waiver on a class. The booking page preserves the terms version. A member can sign from the booking link, and the same revision covers later visits. The class roster and member history use the same signature by member and waiver revision. A new revision requires a fresh signature for new bookings. Staff can review the signed date and signer in **Waiver history**.
+In **Waivers**, publish the terms and select the waiver on a class. The booking page preserves the terms version. Guests can sign a waiver for the booked visit. If the visit moves to a different class, confirm the waiver for the new class. To reuse the same terms, sign while using your linked member account, then choose **Use my member waiver** on later visits while signed in. The roster and member history show whether each visit has a waiver. A new revision requires a fresh signature. Older signatures remain on file with the original enrollment. Collect a fresh signature before check-in if the original class cannot be established, and sign through the linked account to enable reuse. Staff can review the signed date, signer and coverage in **Waiver history**.
+
+When upgrading, a booking keeps its signed terms when the original class can be established. A booking that can still be attended or reopened picks up the current class’s active waiver if its saved terms are missing, come from a different waiver, or predate a possible move to another class.
 
 Set **Early cancellation hours** and optionally **Keep the credit on a late cancel** on a class. The policy is recorded with the enrollment. On-time cancellations release the seat and any reserved credit. A configured late cancellation releases the seat and retains the credit used for the booking.
 

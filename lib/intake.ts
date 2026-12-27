@@ -1,6 +1,6 @@
-import { acceptStudioWaiver,studioWaiver } from "./studio-waivers";
+import { acceptStudioWaiver,hasAppliedMemberWaiver,studioWaiver } from "./studio-waivers";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
+import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalCommand, PortalView, RecordData } from "./model";
 import { labelFor, numberValue, stringValue } from "./model";
 import { admin, first, must, type AdminClient } from "./database";
 import { assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
@@ -179,7 +179,7 @@ export async function submitIntake(input: IntakeInput) {
   return {portal:"/portal/"+token,status:row.status,id:row.id};
 }
 
-export async function portalView(db: AdminClient, row: AppRecord): Promise<PortalView> {
+export async function portalView(db: AdminClient, row: AppRecord, profile:Profile|null): Promise<PortalView> {
   const entity = entityFor(row.kind);
   const expired = row.hold_until && Date.parse(row.hold_until) <= Date.now();
   const data: RecordData = {};
@@ -199,10 +199,18 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
   }
   data.timezone = row.data.timezone ?? null;
   data.payment_status = row.data.payment_status ?? null;
-  const signedWaiver = await studioWaiver(db,row);
+  const linkedMember = profile?.role === "customer" && !!row.customer_id && profile.customer_id === row.customer_id;
+  const activeWaiver = row.kind==="enrollment" && ["payment_due","reserved","waitlisted"].includes(row.status) &&
+    !!row.data.waiver_text && !expired;
+  const signedWaiver = await studioWaiver(db,row,hasAppliedMemberWaiver(row));
+  const canApplyWaiver = activeWaiver && linkedMember && !signedWaiver?.member_verified &&
+    !!(await studioWaiver(db,row,true))?.member_verified;
   if (row.kind==="enrollment" && row.data.waiver_text) {
     data.waiver_text=row.data.waiver_text;
-    data.waiver_name=signedWaiver?.signed_name ?? null;
+    data.waiver_name=signedWaiver && (linkedMember || !signedWaiver.member_verified) ? signedWaiver.signed_name : null;
+    data.waiver_coverage=signedWaiver ? (linkedMember && signedWaiver.member_verified ? "member" : "visit") : null;
+    data.waiver_linked_member=linkedMember;
+    if (activeWaiver) data.waiver_version=row.version;
   }
   return {
     id:row.id,kind:row.kind,title:row.title,status:expired ? "expired" : row.status,amount_cents:row.amount_cents,
@@ -213,17 +221,18 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
     canCancel:!expired && !!entity.guestCancel?.includes(row.status),
     canMessage:["reservation","ticket","event","inquiry","request","enrollment"].includes(row.kind) &&
       !["cancelled","refunded","closed","completed","expired"].includes(row.status),
-    canWaive:row.kind==="enrollment" && ["payment_due","reserved","waitlisted"].includes(row.status) &&
-      !!row.data.waiver_text && !signedWaiver && !expired,
+    canWaive:activeWaiver && !canApplyWaiver && (!signedWaiver || linkedMember && !signedWaiver.member_verified),
+    canApplyWaiver,
     payments:expired ? [] : allowedPayments(entity,row).map(({purpose,label,amount}) => ({purpose,label,amount})),
   };
 }
 
-export async function portalAction(token: string, command: "accept"|"cancel"|"waiver"|"message", text: string) {
+export async function portalAction(input:{token:string;command:PortalCommand;text:string;version?:number},profile:Profile|null) {
+  const {token,command,text,version} = input;
   const db = admin();
   const row = await portalRecord(db,token);
   const entity = entityFor(row.kind);
-  const view = await portalView(db,row);
+  const view = await portalView(db,row,profile);
   if (command === "message" && view.canMessage && text.trim()) {
     if (row.kind === "reservation") {
       const prepared = await prepareRecord(db,{kind:"change_request",title:"Guest change · " + row.title.slice(0,150),
@@ -242,9 +251,10 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"wa
     await writePrepared(db,prepared,undefined,{origin:"guest",signature:text});
     return {message:labelFor(entity.guestAccept!.to) + "."};
   }
-  if (command === "waiver" && view.canWaive && text.trim()) {
-    await acceptStudioWaiver(db,row,text);
-    return {message:"Waiver recorded."};
+  if ((command === "waiver" && view.canWaive && text) || (command === "use_waiver" && view.canApplyWaiver)) {
+    if (row.version !== version) throw new AppError("This visit changed. Refresh before confirming your waiver.",409,"STALE");
+    await acceptStudioWaiver(db,row,command === "use_waiver" ? null : text,profile?.id ?? null);
+    return {message:command === "use_waiver" ? "Member waiver applied." : "Waiver recorded."};
   }
   if (command === "cancel" && view.canCancel) {
     const status = entity.states.includes("cancelled") ? "cancelled" : "archived";

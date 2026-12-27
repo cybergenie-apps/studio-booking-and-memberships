@@ -8,7 +8,7 @@ import { importStudioMembers } from "@/lib/studio-import";
 import { memberLink } from "@/lib/member-access";
 import { offlinePayment, reverseOfflinePayment } from "@/lib/offline-payments";
 import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
-import { actor, appResponse, authClient, jsonBody, route, sameOrigin } from "@/lib/http";
+import { actor, appResponse, authClient, jsonBody, optionalActor, route, sameOrigin } from "@/lib/http";
 import { portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
 import { handleTwilioSms, handleTwilioStatus, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
 import { handleTwilioVoice } from "@/lib/twilio";
@@ -46,7 +46,7 @@ async function handleGet(request:Request, path:string[]) {
       return appResponse(await publicCatalog());
     case "portal": {
       const db = admin();
-      return appResponse(await portalView(db,await portalRecord(db,readToken(url))));
+      return appResponse(await portalView(db,await portalRecord(db,readToken(url)),await optionalActor()));
     }
     case "record":
       return appResponse(await recordDetails(await actor(),parse(uuid,url.searchParams.get("id"))));
@@ -142,12 +142,13 @@ async function handlePost(request:Request, path:string[]) {
     return appResponse(saved,201);
   }
   if (action === "portal") {
-    const body = parse(z.object({token,command:z.enum(["accept","cancel","waiver","message"]),
-      text:z.string().trim().max(1500).default("")}),input);
+    const body = parse(z.object({token,command:z.enum(["accept","cancel","waiver","use_waiver","message"]),
+      text:z.string().trim().max(1500).default(""),version:z.number().int().nonnegative().optional()}),input);
     if (["accept","waiver"].includes(body.command) && (body.text.length < 2 || body.text.length > 120)) {
       throw new AppError("Enter your full name to sign.");
     }
-    return appResponse(await portalAction(body.token,body.command,body.text));
+    const waiverCommand = body.command === "waiver" || body.command === "use_waiver";
+    return appResponse(await portalAction(body,waiverCommand ? await optionalActor() : null));
   }
   if (action === "payments/start") {
     const body = parse(checkoutSchema,input);
