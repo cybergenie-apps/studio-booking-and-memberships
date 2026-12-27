@@ -202,7 +202,7 @@ export async function portalView(db: AdminClient, row: AppRecord, profile:Profil
   const linkedMember = profile?.role === "customer" && !!row.customer_id && profile.customer_id === row.customer_id;
   const activeWaiver = row.kind==="enrollment" && ["payment_due","reserved","waitlisted"].includes(row.status) &&
     !!row.data.waiver_text && !expired;
-  const signedWaiver = await studioWaiver(db,row,linkedMember && hasAppliedMemberWaiver(row));
+  const signedWaiver = await studioWaiver(db,row,hasAppliedMemberWaiver(row));
   const canApplyWaiver = activeWaiver && linkedMember && !signedWaiver?.member_verified &&
     !!(await studioWaiver(db,row,true))?.member_verified;
   if (row.kind==="enrollment" && row.data.waiver_text) {

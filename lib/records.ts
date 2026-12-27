@@ -216,7 +216,8 @@ export async function prepareRecord(
   if (entity.key==="enrollment" && previous && (previous.customer_id !== customer || previous.parent_id !== parentId)) {
     delete data.waiver_member;
   }
-  if (entity.key==="enrollment" && occurrence && (!previous || previous.parent_id !== parentId)) {
+  if (entity.key==="enrollment" && occurrence && (!previous || previous.parent_id !== parentId ||
+    !data.waiver_revision && previous.customer_id !== customer)) {
     delete data.waiver_revision;
     delete data.waiver_text;
     const id = stringValue(occurrence.data.waiver);

@@ -4,16 +4,28 @@ alter table public.app_studio_waivers
   drop constraint app_studio_waivers_pkey,
   add unique nulls not distinct (customer_id,revision,enrollment_id,session_id,member_verified);
 
+-- Legacy signatures recorded the enrollment but omitted its class.
 update public.app_studio_waivers w set session_id=e.parent_id
-from public.app_records e where e.id=w.enrollment_id;
+from public.app_records e
+where e.id=w.enrollment_id and e.customer_id=w.customer_id and e.updated_at<=w.signed_at;
+
+-- Active legacy visits can lack a snapshot after being moved from a class without a waiver.
+update public.app_records e set
+  data=e.data||jsonb_build_object('waiver_revision',w.id::text||':'||w.version,'waiver_text',w.data->>'body'),
+  version=e.version+1,updated_at=now()
+from public.app_records s
+join public.app_records w on w.id::text=s.data->>'waiver' and w.kind='waiver' and w.status='active'
+where e.parent_id=s.id and s.kind='session' and e.kind='enrollment'
+  and e.status in ('reserved','payment_due','waitlisted') and e.data->>'waiver_revision' is null
+  and nullif(w.data->>'body','') is not null;
 
 create function public.app_studio_waiver_for_visit(p_customer uuid,p_revision text,p_enrollment uuid,p_session uuid,p_reuse boolean)
 returns setof public.app_studio_waivers
 language sql stable set search_path=public,pg_catalog as $$
   select w.* from public.app_studio_waivers w
   where w.customer_id=p_customer and w.revision=p_revision
-    and ((w.enrollment_id=p_enrollment and w.session_id is not distinct from p_session) or (p_reuse and w.member_verified))
-  order by w.member_verified desc,(w.enrollment_id=p_enrollment and w.session_id is not distinct from p_session) desc,
+    and ((w.enrollment_id=p_enrollment and w.session_id=p_session) or (p_reuse and w.member_verified))
+  order by w.member_verified desc,(w.enrollment_id=p_enrollment and w.session_id=p_session) desc nulls last,
     w.signed_at desc,w.enrollment_id,w.session_id
   limit 1
 $$;

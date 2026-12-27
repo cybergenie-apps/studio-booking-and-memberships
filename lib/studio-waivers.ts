@@ -14,7 +14,8 @@ export async function studioEnrollmentWaivers(db:AdminClient,ids:string[]) {
 
 export function hasAppliedMemberWaiver(row:AppRecord) {
   const claim = row.data.waiver_member;
-  return Array.isArray(claim) && claim[0]===row.customer_id && claim[1]===row.parent_id && claim[2]===row.data.waiver_revision;
+  return Array.isArray(claim) && claim.length===3 && claim[0]===row.customer_id &&
+    claim[1]===row.parent_id && claim[2]===row.data.waiver_revision;
 }
 
 export async function studioWaiver(db:AdminClient,row:AppRecord,allowReuse:boolean) {
